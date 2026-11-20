@@ -43,6 +43,7 @@ import MobileReleaseTip from "./components/MobileReleaseTip";
 import DataCleanup from "./DataCleanup";
 import RequestTypes from "./RequestTypes";
 import SidebarMenu, { type MenuItemDef } from "./menu/SidebarMenu";
+import GlobalSearch, { type GlobalSearchHandle, type SearchHandlers } from "./components/GlobalSearch";
 import MenuEditor from "./menu/MenuEditor";
 import { CUSTOM_PROCESS_PREFIX, mergeLayout, type MenuLayout } from "./menu/menuModel";
 import CustomRequestsHub from "./CustomRequestsHub";
@@ -806,14 +807,10 @@ export default function App() {
   const [reportAdvances, setReportAdvances] = useState<any[]>([]);
   const [aiAssistantOpen, setAiAssistantOpen] = useState(false);
   const [reportClaims, setReportClaims] = useState<any[]>([]);
-  const [dashboardSearch, setDashboardSearch] = useState("");
-  const [dashboardSearchLive, setDashboardSearchLive] = useState<{ advances: any[]; claims: any[] }>({ advances: [], claims: [] });
-  const [dashboardSearchLoading, setDashboardSearchLoading] = useState(false);
-  const [dashboardSearchSyncedAt, setDashboardSearchSyncedAt] = useState<Date | null>(null);
   // Same search state/results feed both the header's global search (every
   // page) and the Dashboard's own Quick Search card - one query, one
   // in-flight fetch, never two boxes drifting out of sync with each other.
-  const headerSearchInputRef = useRef<HTMLInputElement>(null);
+  const headerSearchInputRef = useRef<GlobalSearchHandle>(null);
   const [inboxCount, setInboxCount] = useState(0);
   const [inboxItems, setInboxItems] = useState<any[]>([]);
   const [captureCount, setCaptureCount] = useState(0);
@@ -4012,33 +4009,6 @@ export default function App() {
     }
   }
 
-  // dashboard quick search across advances and clearances
-  // Live, debounced query against the real system (GET /search) rather than
-  // a client-side filter over the dashboard's own "mine=true" advances/claims
-  // cache — that cache never contained other employees' requests at all, so
-  // Quick Search could never actually find anyone but yourself. The backend
-  // applies the same report_advances-gated "search everyone vs. just your
-  // own" scoping GET /advances and GET /claims already use.
-  useEffect(() => {
-    const term = dashboardSearch.trim();
-    if (!term) {
-      setDashboardSearchLive({ advances: [], claims: [] });
-      setDashboardSearchLoading(false);
-      return;
-    }
-    setDashboardSearchLoading(true);
-    const handle = setTimeout(() => {
-      api.dashboardSearch(term)
-        .then((res: any) => {
-          setDashboardSearchLive({ advances: Array.isArray(res?.advances) ? res.advances : [], claims: Array.isArray(res?.claims) ? res.claims : [] });
-          setDashboardSearchSyncedAt(new Date());
-        })
-        .catch(() => setDashboardSearchLive({ advances: [], claims: [] }))
-        .finally(() => setDashboardSearchLoading(false));
-    }, 300);
-    return () => clearTimeout(handle);
-  }, [dashboardSearch]);
-
   // Ctrl/Cmd+K jumps to the global search from anywhere in the app, matching
   // the shortcut hint shown in the header search box itself.
   useEffect(() => {
@@ -4051,25 +4021,6 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-
-  const dashboardSearchResults = useMemo(() => {
-    if (!dashboardSearch.trim()) return [];
-    const advanceResults = dashboardSearchLive.advances.map((a) => ({
-      kind: "advance" as const,
-      id: a.id,
-      mine: a.requester_id === profile?.id,
-      title: `${a.requester_name || "—"} · ${travelTypeLabel(a.type, travelTypes)}`,
-      subtitle: currentApprovalStepLabel(a) ? `Pending ${currentApprovalStepLabel(a)} Approval` : advanceStageLabel(a),
-    }));
-    const claimResults = dashboardSearchLive.claims.map((c) => ({
-      kind: "clearance" as const,
-      id: c.id,
-      mine: c.claimant_id === profile?.id,
-      title: `${c.requester_name || "—"} · ${travelTypeLabel(c.type, travelTypes)}`,
-      subtitle: String(c.status || "").replace(/_/g, " "),
-    }));
-    return [...advanceResults, ...claimResults].slice(0, 8);
-  }, [dashboardSearch, dashboardSearchLive, travelTypes, profile?.id]);
 
   // recent activity feed for the dashboard, built from my own advances & clearances
   const dashboardRecentActivity = useMemo(() => {
@@ -4243,6 +4194,21 @@ export default function App() {
     ai_assistant_config: { label: "AI Assistant", icon: Sparkles, visible: isAdminRole, active: page === "AI_ASSISTANT_CONFIG", onClick: go("AI_ASSISTANT_CONFIG") },
     menu_editor: { label: "Menu", icon: ListTree, visible: isAdminRole, active: page === "MENU_EDITOR", onClick: go("MENU_EDITOR") },
     data_cleanup: { label: "Data Cleanup", icon: Trash2, visible: isAdminRole, active: page === "DATA_CLEANUP", onClick: go("DATA_CLEANUP") }
+  };
+
+  // Quick Search (header + Dashboard): pages from the menu this person sees,
+  // and where each kind of result opens.
+  const searchHandlers: SearchHandlers = {
+    pages: Object.entries(menuItems).filter(([, m]) => m.visible).map(([key, m]) => ({ key, label: m.label, onSelect: m.onClick })),
+    typeLabel: (code) => (code ? travelTypeLabel(code, travelTypes) : ""),
+    advanceRef: (a) => requestNumber(a),
+    advanceStage: (a) => (currentApprovalStepLabel(a) ? `Pending ${currentApprovalStepLabel(a)} Approval` : advanceStageLabel(a)),
+    myId: profile?.id ?? null,
+    openAdvance: (id) => void showAdvanceHistory(id),
+    openClearance: (id) => void showClearanceTracking(id),
+    openRequest: (typeId) => { setCustomProcessTypeId(typeId); setPage("CHANGE_REQUEST"); },
+    openMaintenance: () => setPage("MAINTENANCE"),
+    openDocuments: () => setPage("SIGNATURES")
   };
   // Not a hook on purpose (this runs after early returns); merging ~80 nodes is cheap.
   const menuLayout = mergeLayout(savedMenuLayout, Object.keys(menuItems));
@@ -5065,38 +5031,7 @@ export default function App() {
           </div>
         </div>
         <div className="header-search">
-          <input
-            ref={headerSearchInputRef}
-            type="text"
-            value={dashboardSearch}
-            onChange={(e) => setDashboardSearch(e.target.value)}
-            placeholder="Search employees, requests, modules..."
-          />
-          {!dashboardSearch && <kbd>Ctrl + K</kbd>}
-          {dashboardSearch.trim() && (
-            <div className="header-search-results">
-              {dashboardSearchLoading ? (
-                <div className="dashboard-search-result-empty">Searching…</div>
-              ) : dashboardSearchResults.length === 0 ? (
-                <div className="dashboard-search-result-empty">No matches found.</div>
-              ) : (
-                dashboardSearchResults.map((r) => (
-                  <div
-                    key={`${r.kind}-${r.id}`}
-                    className="dashboard-search-result"
-                    onClick={() => {
-                      setDashboardSearch("");
-                      if (r.kind === "advance") setPage(r.mine ? "MY_ADVANCES" : "REPORT_ADVANCES");
-                      else setPage(r.mine ? "MY_CLEARANCES" : "REPORT_CLEARANCE_STATUS");
-                    }}
-                  >
-                    <span className="dashboard-search-result-title">{r.title}</span>
-                    <span className="dashboard-search-result-subtitle">{r.subtitle}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
+          <GlobalSearch ref={headerSearchInputRef} variant="header" placeholder="Search requests, references, people, pages…" h={searchHandlers} />
         </div>
         <div className="header-actions">
           {canAccessFeature("ai_assistant") && aiAssistantModuleEnabled && (
@@ -9680,46 +9615,7 @@ export default function App() {
                 </div>
                 <div className="dashboard-search-card" style={{ position: "relative" }}>
                   <div className="dashboard-search-title">Quick Search</div>
-                  <input
-                    className="dashboard-search-input"
-                    type="text"
-                    value={dashboardSearch}
-                    onChange={(e) => setDashboardSearch(e.target.value)}
-                    placeholder="Search by employee, type, or status"
-                  />
-                  {dashboardSearch.trim() && (
-                    <div className="dashboard-search-results">
-                      {dashboardSearchLoading ? (
-                        <div className="dashboard-search-result-empty">Searching…</div>
-                      ) : dashboardSearchResults.length === 0 ? (
-                        <div className="dashboard-search-result-empty">No matches found.</div>
-                      ) : (
-                        dashboardSearchResults.map((r) => (
-                          <div
-                            key={`${r.kind}-${r.id}`}
-                            className="dashboard-search-result"
-                            onClick={() => {
-                              setDashboardSearch("");
-                              // Own request → straight to the personal list it lives on.
-                              // Someone else's (only findable at all if this viewer has
-                              // report_advances access) → the org-wide report, since
-                              // there's no single-record deep link for another
-                              // employee's advance/clearance yet.
-                              if (r.kind === "advance") setPage(r.mine ? "MY_ADVANCES" : "REPORT_ADVANCES");
-                              else setPage(r.mine ? "MY_CLEARANCES" : "REPORT_CLEARANCE_STATUS");
-                            }}
-                          >
-                            <span className="dashboard-search-result-title">{r.title}</span>
-                            <span className="dashboard-search-result-subtitle">{r.subtitle}</span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  )}
-                  <div className="dashboard-sync-chip">
-                    <span>Last sync</span>
-                    <strong>{dashboardSearchSyncedAt ? dashboardSearchSyncedAt.toLocaleString() : "—"}</strong>
-                  </div>
+                  <GlobalSearch variant="card" placeholder="Search ADV-2026-…, names, places, requests…" h={searchHandlers} />
                 </div>
               </div>
 
