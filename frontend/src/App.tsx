@@ -471,6 +471,7 @@ type ModuleFlags = {
   salary_advance_max_payback_months?: number; loan_advance_max_payback_months?: number;
   signature_enabled?: boolean;
   maintenance_enabled?: boolean;
+  claims_enabled?: boolean;
   ai_assistant_enabled?: boolean;
 };
 const MODULE_FLAGS_STORAGE_KEY = "flowdesk.moduleFlags";
@@ -621,6 +622,8 @@ export default function App() {
   const [standbyModuleEnabled, setStandbyModuleEnabled] = useState(initialModuleFlags.standby_enabled !== false);
   const [signatureModuleEnabled, setSignatureModuleEnabled] = useState(initialModuleFlags.signature_enabled !== false);
   const [maintenanceModuleEnabled, setMaintenanceModuleEnabled] = useState(initialModuleFlags.maintenance_enabled === true);
+  // Process > Claims: off until an admin switches it on.
+  const [claimsModuleEnabled, setClaimsModuleEnabled] = useState(initialModuleFlags.claims_enabled === true);
   // AI Assistant on/off (Process > Built-in Processes, same as Settings > AI Assistant).
   const [aiAssistantModuleEnabled, setAiAssistantModuleEnabled] = useState(initialModuleFlags.ai_assistant_enabled !== false);
   // Admin-arranged sidebar (Settings > Menu); null = the default menu.
@@ -854,6 +857,7 @@ export default function App() {
     setStandbyModuleEnabled(f.standby_enabled !== false);
     setSignatureModuleEnabled(f.signature_enabled !== false);
     setMaintenanceModuleEnabled(f.maintenance_enabled === true);
+    setClaimsModuleEnabled(f.claims_enabled === true);
     setAiAssistantModuleEnabled(f.ai_assistant_enabled !== false);
     setSalaryAdvanceEnabled(f.salary_advance_enabled !== false);
     setLoanAdvanceEnabled(f.loan_advance_enabled !== false);
@@ -4173,7 +4177,7 @@ export default function App() {
     advance_requests: { label: "Advance Requests", icon: FileText, visible: true, active: page === "ADVANCE" || page === "MY_ADVANCES", onClick: go("MY_ADVANCES") },
     clearances: { label: "Clearances", icon: CheckCircle2, visible: true, active: (page === "CLEARANCE" && !isClaimForm) || page === "MY_CLEARANCES", onClick: go("MY_CLEARANCES") },
     // A trip already taken with no advance (same form as a clearance).
-    claims: { label: "Claims", icon: Receipt, visible: true, active: (page === "CLEARANCE" && isClaimForm) || page === "MY_CLAIMS", onClick: go("MY_CLAIMS") },
+    claims: { label: "Claims", icon: Receipt, visible: claimsModuleEnabled, active: (page === "CLEARANCE" && isClaimForm) || page === "MY_CLAIMS", onClick: go("MY_CLAIMS") },
     salaries_dashboard: { label: "Dashboard", icon: LayoutDashboard, visible: hasSalariesAccess, active: page === "SALARIES_DASHBOARD", onClick: go("SALARIES_DASHBOARD"), groupCount: salariesCount },
     salary_registers: { label: "Salary Registers", icon: ClipboardList, visible: hasSalariesAccess, active: page === "SALARY_REGISTERS", onClick: go("SALARY_REGISTERS") },
     salaries_attendance: { label: "Attendance", icon: CalendarCheck, visible: hasSalariesAccess, active: page === "SALARIES_ATTENDANCE", onClick: go("SALARIES_ATTENDANCE") },
@@ -5199,7 +5203,7 @@ export default function App() {
             <div className="sidebar-subnav">
               <a href="#" className={navItemClass(page === "ADVANCE" || page === "MY_ADVANCES")} onClick={(e) => { e.preventDefault(); setPage("MY_ADVANCES"); }}><FileText size={14} aria-hidden />Advance Requests</a>
               <a href="#" className={navItemClass((page === "CLEARANCE" && !isClaimForm) || page === "MY_CLEARANCES")} onClick={(e) => { e.preventDefault(); setPage("MY_CLEARANCES"); }}><CheckCircle2 size={14} aria-hidden />Clearances</a>
-              <a href="#" className={navItemClass((page === "CLEARANCE" && isClaimForm) || page === "MY_CLAIMS")} onClick={(e) => { e.preventDefault(); setPage("MY_CLAIMS"); }}><Receipt size={14} aria-hidden />Claims</a>
+              {claimsModuleEnabled && <a href="#" className={navItemClass((page === "CLEARANCE" && isClaimForm) || page === "MY_CLAIMS")} onClick={(e) => { e.preventDefault(); setPage("MY_CLAIMS"); }}><Receipt size={14} aria-hidden />Claims</a>}
             </div>
           </div>
           {(hasSalariesAccess || ((canAccessFeature("overtime_request") || canAccessFeature("overtime_claim")) && overtimeModuleEnabled) || standbyModuleEnabled) && (

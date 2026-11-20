@@ -28,6 +28,9 @@ export const SYSTEM_SETTING_KEYS = {
   serviceContractsModuleEnabled: "service_contracts_module_enabled",
   signatureModuleEnabled: "signature_module_enabled",
   maintenanceModuleEnabled: "maintenance_module_enabled",
+  // Claims (a trip already taken with no advance, Advances > Claims). A new
+  // process: off until an admin switches it on under Process.
+  claimsModuleEnabled: "claims_module_enabled",
   // Push + email reminders to travellers to clear their advances (ai/clearance-reminders.ts). Off until an admin switches it on.
   clearanceRemindersEnabled: "clearance_reminders_enabled",
   salaryAdvanceEnabled: "salary_advance_enabled",

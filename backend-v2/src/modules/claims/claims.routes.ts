@@ -7,6 +7,7 @@ import { AuthedRequest, hasFeatureAccess, requireAuth, requireFinance, requireRo
 import { isCompensationFinanceSection } from "../../lib/financeAuthority.js";
 import { badRequest, forbidden, notFound } from "../../lib/errors.js";
 import { query, withTransaction } from "../../lib/db.js";
+import { getBooleanSystemSetting, SYSTEM_SETTING_KEYS } from "../../lib/systemSettings.js";
 import { assertUserCanRequest } from "../../lib/userProfile.js";
 import { notifyClaimTask, notifyPaybackProofRejected, notifyTreasuryQueueItem } from "../../lib/notifications.js";
 import { sanitizeUploadFilename, fileExtensionFilter } from "../../lib/uploads.js";
@@ -143,6 +144,14 @@ async function getLinkedAdvance(linkedAdvanceId: string, claimantId: string, exc
     extraCostAmount: Number(adv.extra_cost_amount || 0),
     extraCostDescription: adv.extra_cost_description || null
   };
+}
+
+// Process > Claims switch: off = no new claims and no submitting drafts
+// (claims already in approval carry on).
+async function assertClaimsOn() {
+  if (!(await getBooleanSystemSetting(SYSTEM_SETTING_KEYS.claimsModuleEnabled, false))) {
+    throw badRequest("Claims are switched off. Please ask the system administrator.");
+  }
 }
 
 // Claims (kind CLAIM): a trip already taken with no advance - the person
@@ -389,6 +398,7 @@ claimsRouter.post("/", async (req: AuthedRequest, res, next) => {
       .safeParse(req.body);
     if (!parsed.success) throw badRequest("Invalid payload", parsed.error.flatten());
     const isClaim = parsed.data.kind === "CLAIM";
+    if (isClaim) await assertClaimsOn();
     if (isClaim && parsed.data.linked_advance_id) throw badRequest("A claim is for a trip with no advance - use a clearance to clear an advance");
 
     let advanceAmount = 0;
@@ -930,6 +940,7 @@ claimsRouter.post("/:id/submit", async (req: AuthedRequest, res, next) => {
       throw badRequest("Please provide a reason for the overspend before submitting.");
     }
     if (isClaim) {
+      await assertClaimsOn();
       if (!claim.travel_type) throw badRequest("Choose the type of travel for this claim");
       // Same time limit as a clearance: within clearance_duration_days of the
       // trip's last day (Travel Setup > advance recovery settings).

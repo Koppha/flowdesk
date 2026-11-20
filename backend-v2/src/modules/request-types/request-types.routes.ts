@@ -126,7 +126,7 @@ const MODULE_FLAG_KEYS = [
   SYSTEM_SETTING_KEYS.salaryAdvanceEnabled, SYSTEM_SETTING_KEYS.loanAdvanceEnabled,
   SYSTEM_SETTING_KEYS.salaryAdvanceMaxPaybackMonths, SYSTEM_SETTING_KEYS.loanAdvanceMaxPaybackMonths,
   SYSTEM_SETTING_KEYS.vendorContractsModuleEnabled, SYSTEM_SETTING_KEYS.serviceContractsModuleEnabled,
-  SYSTEM_SETTING_KEYS.signatureModuleEnabled, SYSTEM_SETTING_KEYS.maintenanceModuleEnabled,
+  SYSTEM_SETTING_KEYS.signatureModuleEnabled, SYSTEM_SETTING_KEYS.maintenanceModuleEnabled, SYSTEM_SETTING_KEYS.claimsModuleEnabled,
   SYSTEM_SETTING_KEYS.clearanceRemindersEnabled
 ];
 const MODULE_FLAGS_FRESH_MS = 10_000;
@@ -150,6 +150,8 @@ async function readModuleFlags() {
     signature_enabled: readBooleanSetting(values, SYSTEM_SETTING_KEYS.signatureModuleEnabled, true),
     // A new process: off until an admin switches it on.
     maintenance_enabled: readBooleanSetting(values, SYSTEM_SETTING_KEYS.maintenanceModuleEnabled, false),
+    // A new process: off until an admin switches it on.
+    claims_enabled: readBooleanSetting(values, SYSTEM_SETTING_KEYS.claimsModuleEnabled, false),
     ai_assistant_enabled
   };
 }
@@ -185,6 +187,7 @@ requestTypesRouter.put("/module-flags", requireRole(["ADMIN"]), async (req: Auth
       service_contracts_enabled: z.boolean().optional(),
       signature_enabled: z.boolean().optional(),
       maintenance_enabled: z.boolean().optional(),
+      claims_enabled: z.boolean().optional(),
       ai_assistant_enabled: z.boolean().optional(),
       clearance_reminders_enabled: z.boolean().optional()
     }).safeParse(req.body);
@@ -222,6 +225,10 @@ requestTypesRouter.put("/module-flags", requireRole(["ADMIN"]), async (req: Auth
     }
     if (parsed.data.maintenance_enabled !== undefined) {
       await setBooleanSystemSetting(SYSTEM_SETTING_KEYS.maintenanceModuleEnabled, parsed.data.maintenance_enabled);
+    }
+    if (parsed.data.claims_enabled !== undefined) {
+      await setBooleanSystemSetting(SYSTEM_SETTING_KEYS.claimsModuleEnabled, parsed.data.claims_enabled);
+      logger.info("claims_module_switched", { by: req.user!.userId, enabled: parsed.data.claims_enabled });
     }
     if (parsed.data.ai_assistant_enabled !== undefined) {
       try {

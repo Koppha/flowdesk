@@ -517,7 +517,7 @@ export const api = {
     salary_advance_enabled?: boolean; loan_advance_enabled?: boolean;
     salary_advance_max_payback_months?: number; loan_advance_max_payback_months?: number;
     vendor_contracts_enabled?: boolean; service_contracts_enabled?: boolean;
-    signature_enabled?: boolean; maintenance_enabled?: boolean; ai_assistant_enabled?: boolean;
+    signature_enabled?: boolean; maintenance_enabled?: boolean; claims_enabled?: boolean; ai_assistant_enabled?: boolean;
   }) => req("/request-types/module-flags", { method: "PUT", body: JSON.stringify(data) }),
   slaSettings: () => req("/admin/sla-settings"),
   updateSlaSettings: (data: { enabled: boolean; thresholdHours: number }) =>

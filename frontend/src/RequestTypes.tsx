@@ -351,8 +351,9 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
     salary_advance_max_payback_months: number; loan_advance_max_payback_months: number;
     vendor_contracts_enabled: boolean; service_contracts_enabled: boolean;
     signature_enabled: boolean; maintenance_enabled: boolean; ai_assistant_enabled: boolean;
-    clearance_reminders_enabled: boolean;
+    clearance_reminders_enabled: boolean; claims_enabled: boolean;
   }>({
+    claims_enabled: false,
     clearance_reminders_enabled: false,
     overtime_enabled: true, standby_enabled: true,
     salary_advance_enabled: true, loan_advance_enabled: true,
@@ -414,7 +415,7 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
           salary_advance_enabled: true, loan_advance_enabled: true,
           salary_advance_max_payback_months: 6, loan_advance_max_payback_months: 6,
           vendor_contracts_enabled: true, service_contracts_enabled: true,
-          signature_enabled: true, maintenance_enabled: false, ai_assistant_enabled: true, clearance_reminders_enabled: false
+          signature_enabled: true, maintenance_enabled: false, ai_assistant_enabled: true, clearance_reminders_enabled: false, claims_enabled: false
         }))
       ]);
       setRequestTypes(Array.isArray(data) ? data : []);
@@ -431,7 +432,8 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
         signature_enabled: flags?.signature_enabled !== false,
         maintenance_enabled: flags?.maintenance_enabled === true,
         ai_assistant_enabled: flags?.ai_assistant_enabled !== false,
-        clearance_reminders_enabled: (flags as any)?.clearance_reminders_enabled === true
+        clearance_reminders_enabled: (flags as any)?.clearance_reminders_enabled === true,
+        claims_enabled: (flags as any)?.claims_enabled === true
       });
     } catch { /* ignore */ }
     finally { setLoading(false); }
@@ -439,7 +441,7 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
 
   useEffect(() => { void load(); }, [load]);
 
-  async function toggleModule(key: "overtime_enabled" | "standby_enabled" | "salary_advance_enabled" | "loan_advance_enabled" | "vendor_contracts_enabled" | "service_contracts_enabled" | "signature_enabled" | "maintenance_enabled" | "ai_assistant_enabled" | "clearance_reminders_enabled") {
+  async function toggleModule(key: "overtime_enabled" | "standby_enabled" | "salary_advance_enabled" | "loan_advance_enabled" | "vendor_contracts_enabled" | "service_contracts_enabled" | "signature_enabled" | "maintenance_enabled" | "ai_assistant_enabled" | "clearance_reminders_enabled" | "claims_enabled") {
     const next = !moduleFlags[key];
     setModuleFlags((f) => ({ ...f, [key]: next }));
     try {
@@ -690,6 +692,7 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
         <div style={{ display: "flex", gap: 12, padding: "14px 18px", flexWrap: "wrap" }}>
           {[
             { icon: "💼", label: "Advance Requests", desc: "Request cash advances for travel and expenses.", page: "MY_REQUESTS", flagKey: null, maxMonthsKey: null },
+            { icon: "🧾", label: "Claims", desc: "Claim back a trip already taken with no advance: the same form as a clearance, amount paid 0, paid as a refund once approved (route: Claim Request in Workflow Builder).", page: "MY_CLAIMS", flagKey: "claims_enabled" as const, maxMonthsKey: null },
             { icon: "⏱️", label: "Overtime Requests", desc: "Submit overtime hours for supervisor and management approval.", page: "OVERTIME", flagKey: "overtime_enabled" as const, maxMonthsKey: null },
             { icon: "📞", label: "Standby Requests", desc: "Schedule and claim compensation for standby duty.", page: "STANDBY", flagKey: "standby_enabled" as const, maxMonthsKey: null },
             { icon: "💰", label: "Salary Advance", desc: "Request an advance against salary, repaid over a set number of months.", page: "MY_REQUESTS", flagKey: "salary_advance_enabled" as const, maxMonthsKey: "salary_advance_max_payback_months" as const },
