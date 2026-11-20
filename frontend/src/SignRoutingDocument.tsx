@@ -5,6 +5,7 @@ import * as pdfjsLib from "pdfjs-dist";
 // @ts-ignore - Vite's ?url suffix resolves to the built worker's asset URL
 import pdfjsWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { api, getUserFromToken, downloadBlob } from "./api";
+import AiFillBox from "./components/AiFillBox";
 import { confirmAction } from "./alerts";
 import Swal from "sweetalert2";
 import { ApproverCombobox, type DirectoryUser } from "./shared/ApproverCombobox";
@@ -66,7 +67,9 @@ type DocDetail = {
 
 type ChainStepDraft = { approverId: string };
 
-export default function SignRoutingDocument() {
+// openId: open this document straight away (from Signed by me / Sent for
+// signing on the same page).
+export default function SignRoutingDocument({ openId }: { openId?: string | null } = {}) {
   const me = getUserFromToken();
   // Company-wide directory, available to any authenticated user (not the
   // admin-only staff list) - matches how BRS/Custom Requests build their
@@ -330,6 +333,12 @@ export default function SignRoutingDocument() {
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, pageNum, zoom]);
+
+  // Opened from the "Signed by me" / "Sent for signing" lists.
+  useEffect(() => {
+    if (openId) void openDocument(openId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openId]);
 
   async function openDocument(idOrLink: string) {
     const match = UUID_RE.exec(idOrLink);
@@ -1167,7 +1176,19 @@ export default function SignRoutingDocument() {
                   )}
                 </div>
               ) : placeMode === "text" && !pendingClick ? (
-                <div style={{ fontSize: 12, color: "var(--muted)" }}>Click a spot on the page to add text there.</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div style={{ fontSize: 12, color: "var(--muted)" }}>Click a spot on the page to add text there - or let the AI fill the form:</div>
+                  {/* Each confirmed value is written into the document, like Add text. */}
+                  <AiFillBox
+                    docKey={docId || ""}
+                    getPdf={async () => pdfDocRef.current}
+                    onApply={async (placements) => {
+                      if (!docId) return;
+                      for (const pl of placements) await api.annotateSignableDocument(docId, { ...pl, color: TEXT_COLORS[0] });
+                      await refreshCurrentDocument();
+                    }}
+                  />
+                </div>
               ) : placeMode === "text" ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13 }}><Type size={14} /> Add text</div>

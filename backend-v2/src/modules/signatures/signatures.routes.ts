@@ -19,9 +19,10 @@ import {
   createSignableDocument, getSignableDocument, getSignableDocumentByCode,
   listSignableDocumentsForUser, listPlacementsForDocument, addSignaturePlacement,
   rejectSignableDocument, addTextToDocument, finishSignableDocument, addTickToDocument,
-  undoLastEdit, undoableEditCount, deleteSignableDocument, assertCanSeeDocument
+  undoLastEdit, undoableEditCount, deleteSignableDocument, assertCanSeeDocument,
+  listMyDocuments, type MyDocumentsState
 } from "./signatures.service.js";
-import { getSigningPerformance } from "./signatures.performance.js";
+import { getSigningPerformance, getMySigningPerformance } from "./signatures.performance.js";
 
 const upload = multer({
   storage: persistentDiskStorage({
@@ -148,6 +149,36 @@ signaturesRouter.get("/mine", async (req: AuthedRequest, res, next) => {
       [req.user!.userId]
     );
     return res.json({ items: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /signatures/my-documents?view=signed|sent&state=all|complete|pending|rejected&q=&page=&pageSize=
+// Sign a Document > "Signed by me" / "Sent for signing" - one page of the
+// person's own documents, with counts per state for the filter chips.
+signaturesRouter.get("/my-documents", async (req: AuthedRequest, res, next) => {
+  try {
+    await ensureSignaturesSchema();
+    const view = req.query.view === "sent" ? "sent" : "signed";
+    const stateQ = String(req.query.state || "all");
+    const state = (["all", "complete", "pending", "rejected"].includes(stateQ) ? stateQ : "all") as MyDocumentsState;
+    const pageSize = Math.min(Math.max(Number(req.query.pageSize) || 10, 5), 100);
+    const page = Math.max(Number(req.query.page) || 1, 1);
+    const q = String(req.query.q || "").slice(0, 120);
+    return res.json(await listMyDocuments({ userId: req.user!.userId, view, state, q, page, pageSize }));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /signatures/my-performance?days=30&slaHours=48 - Sign a Document >
+// My performance: the signed-in person's own figures only.
+signaturesRouter.get("/my-performance", async (req: AuthedRequest, res, next) => {
+  try {
+    const days = Math.min(Math.max(Number(req.query.days) || 30, 1), 365);
+    const slaHours = Math.min(Math.max(Number(req.query.slaHours) || 48, 1), 24 * 30);
+    return res.json(await getMySigningPerformance(req.user!.userId, days, slaHours));
   } catch (err) {
     return next(err);
   }

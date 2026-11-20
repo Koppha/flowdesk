@@ -5031,7 +5031,7 @@ export default function App() {
           </div>
         </div>
         <div className="header-search">
-          <GlobalSearch ref={headerSearchInputRef} variant="header" placeholder="Search requests, references, people, pages…" h={searchHandlers} />
+          <GlobalSearch ref={headerSearchInputRef} variant="header" placeholder="Search" h={searchHandlers} />
         </div>
         <div className="header-actions">
           {canAccessFeature("ai_assistant") && aiAssistantModuleEnabled && (
@@ -9615,7 +9615,7 @@ export default function App() {
                 </div>
                 <div className="dashboard-search-card" style={{ position: "relative" }}>
                   <div className="dashboard-search-title">Quick Search</div>
-                  <GlobalSearch variant="card" placeholder="Search ADV-2026-…, names, places, requests…" h={searchHandlers} />
+                  <GlobalSearch variant="card" placeholder="Search" h={searchHandlers} />
                 </div>
               </div>
 

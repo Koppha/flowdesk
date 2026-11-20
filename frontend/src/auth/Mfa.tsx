@@ -242,7 +242,7 @@ export function MfaSignIn({ step, onSignedIn, onCancel }: { step: MfaStep; onSig
   );
 }
 
-type Status = { enabled: boolean; enabledAt: string | null; required: boolean; recoveryCodesLeft: number; phoneApproval: boolean };
+type Status = { available?: boolean; enabled: boolean; enabledAt: string | null; required: boolean; recoveryCodesLeft: number; phoneApproval: boolean };
 
 /** Settings > Two-step sign-in (the signed-in user's own). */
 export function MfaSettings() {
@@ -294,6 +294,11 @@ export function MfaSettings() {
         <button type="button" style={{ ...linkBtn, marginTop: 8 }} onClick={() => setMode("idle")}>Cancel</button>
       </div>
     );
+  }
+
+  // The administrator has switched two-step sign-in off for everyone.
+  if (status.available === false) {
+    return <div style={muted}>Two-step sign-in is switched off by the system administrator, so sign-in needs your password only.{status.enabled ? " Your setup is kept for when it's switched back on." : ""}</div>;
   }
 
   return (
@@ -359,9 +364,22 @@ export function MfaAdmin() {
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
+  const [switchedOn, setSwitchedOn] = useState(false);
 
   const load = () =>
-    api.mfaPolicy().then((r) => { setPolicy(r.policy); setEnrolled(r.enrolled); }).catch((e) => setError(e?.message || "Couldn't load"));
+    api.mfaPolicy().then((r) => { setPolicy(r.policy); setEnrolled(r.enrolled); setSwitchedOn(r.switchedOn === true); }).catch((e) => setError(e?.message || "Couldn't load"));
+
+  async function flip(on: boolean) {
+    setSwitchedOn(on);
+    setSaved(null);
+    try {
+      await api.setMfaSwitch(on);
+      setSaved(on ? "Two-step sign-in is on" : "Two-step sign-in is off");
+    } catch (e: any) {
+      setSwitchedOn(!on);
+      setError(e?.message || "Couldn't save");
+    }
+  }
   useEffect(() => {
     void load();
   }, []);
@@ -384,7 +402,18 @@ export function MfaAdmin() {
 
   return (
     <div style={{ display: "grid", gap: 14 }}>
-      <div>
+      <div style={{ border: "1px solid var(--border)", borderRadius: 10, padding: "12px 14px", background: "var(--surface-soft)" }}>
+        <label style={{ ...row, fontWeight: 600, cursor: "pointer" }}>
+          <input type="checkbox" checked={switchedOn} onChange={(e) => void flip(e.target.checked)} style={{ width: 16, height: 16, minHeight: 0 }} />
+          Two-step sign-in is {switchedOn ? "on" : "off"} for the portal and FlowDesk Mobile
+        </label>
+        <p style={{ ...muted, margin: "6px 0 0" }}>
+          {switchedOn
+            ? "People below must use it, and anyone else may turn it on in their own Settings."
+            : "Off: everyone signs in with their password only - nobody is asked for a code or to set one up. Setups already made are kept for when it's switched on."}
+        </p>
+      </div>
+      <div style={{ opacity: switchedOn ? 1 : 0.55 }}>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>Who must use it</div>
         <p style={muted}>They set it up at their next sign-in. Anyone else can turn it on in their own Settings.</p>
         <label style={{ ...row, margin: "6px 0" }}>

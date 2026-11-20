@@ -4,8 +4,9 @@ import * as pdfjsLib from "pdfjs-dist";
 // @ts-ignore - Vite's ?url suffix resolves to the built worker's asset URL
 import pdfjsWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { api, downloadBlob } from "./api";
+import { type LayoutItem, aiFillPlacements } from "./shared/aiPdfFill";
 import { Field, fieldStyle, labelStyle } from "./SignDocument";
-import { Upload, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Type, Trash2, Download, MousePointerClick, Undo2, Maximize2, Minimize2 } from "lucide-react";
+import { Upload, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Type, Trash2, Download, MousePointerClick, Undo2, Maximize2, Minimize2, Sparkles, Loader2 } from "lucide-react";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 
@@ -64,6 +65,30 @@ export default function PdfTextEditor() {
 
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNote, setAiNote] = useState("");
+  const layoutRef = useRef<LayoutItem[] | null>(null);
+
+  async function fillWithAi() {
+    const pdf = pdfDocRef.current;
+    if (!pdf || !aiPrompt.trim()) return;
+    setAiBusy(true); setAiNote(""); setError("");
+    try {
+      const { placements, note } = await aiFillPlacements(pdf, aiPrompt, layoutRef);
+      const r = { note };
+      const added = placements.map((pl) => ({ id: `ai-${Date.now()}-${Math.random()}`, color: COLORS[0], ...pl }));
+      setAnnotations((prev) => [...prev, ...added]);
+      setAiNote(added.length
+        ? `Filled ${added.length} place${added.length === 1 ? "" : "s"} - check each one on the page${r.note ? `. ${r.note}` : "."}`
+        : r.note || "The AI couldn't match anything to this form - say what goes next to which label.");
+      if (added.length && added[0].pageNumber !== pageNum) await goToPage(added[0].pageNumber);
+    } catch (e: any) {
+      setError(e?.message || "The AI couldn't fill the form right now.");
+    } finally {
+      setAiBusy(false);
+    }
+  }
 
   async function renderPage(pdf: any, page: number, zoomOverride?: number) {
     const canvas = canvasRef.current;
@@ -81,6 +106,8 @@ export default function PdfTextEditor() {
 
   async function handleFile(f: File) {
     setFile(f);
+    layoutRef.current = null;
+    setAiNote("");
     setAnnotations([]);
     setPendingClick(null);
     setZoom(1);
@@ -203,7 +230,10 @@ export default function PdfTextEditor() {
               </span>
             </div>
             <div ref={containerRef} style={{ position: "relative", border: "1px solid var(--border)", borderRadius: 8, overflow: "auto", maxHeight: isFullscreen ? "100vh" : "80vh", background: "#525659", display: "flex", justifyContent: "center", opacity: busy ? 0.6 : 1 }}>
-              <div style={{ position: "relative" }}>
+              {/* alignSelf: the viewer is a flex box with a max height - without
+                  it this box shrank to the viewer, and every text preview (placed
+                  in % of this box) drew too high on tall pages. */}
+              <div style={{ position: "relative", alignSelf: "flex-start" }}>
                 <canvas ref={canvasRef} onClick={handleCanvasClick} style={{ cursor: "text", display: "block" }} />
                 {pageAnnotations.map((a) => (
                   <div key={a.id} style={{ position: "absolute", left: `${a.xPct * 100}%`, top: `${a.yPct * 100}%`, fontSize: a.fontSize, color: a.color, fontFamily: "Helvetica, Arial, sans-serif", whiteSpace: "pre", pointerEvents: "none", lineHeight: 1.25 }}>
@@ -270,7 +300,18 @@ export default function PdfTextEditor() {
                 </div>
               </>
             ) : (
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>Click a spot on the page to add text there.</div>
+              <>
+                <div style={{ fontSize: 12, color: "var(--muted)" }}>Click a spot on the page to add text there - or let the AI fill the form:</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13 }}><Sparkles size={14} color="#7c3aed" /> Fill with AI</div>
+                <textarea style={{ ...fieldStyle, minHeight: 90, resize: "vertical" }} value={aiPrompt} onChange={(e) => setAiPrompt(e.target.value)}
+                  placeholder={"What should go on the form? e.g.\nName: my name, Date: today, Department: IT, Amount: M1,200, Reason: laptop repair"} />
+                <button onClick={() => void fillWithAi()} disabled={aiBusy || !aiPrompt.trim()}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "8px 12px", border: "none", borderRadius: 7, background: "#7c3aed", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600, opacity: aiBusy || !aiPrompt.trim() ? 0.6 : 1 }}>
+                  {aiBusy ? <><Loader2 size={13} className="spin" /> Filling…</> : <><Sparkles size={13} /> Fill the form</>}
+                </button>
+                {aiNote && <div style={{ fontSize: 12, color: "var(--text)", background: "var(--surface-soft)", border: "1px solid var(--border)", borderRadius: 7, padding: "8px 10px" }}>{aiNote}</div>}
+                <div style={{ fontSize: 11, color: "var(--muted)" }}>The form's text and your instruction are sent to the AI service set up for FlowDesk. Check every value before you download.</div>
+              </>
             )}
 
             {error && <div style={{ fontSize: 11, color: "#dc2626" }}>{error}</div>}

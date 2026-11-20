@@ -180,10 +180,12 @@ export const api = {
   mfaApproval: (challenge: string) => req(`/auth/mfa/approval?challenge=${encodeURIComponent(challenge)}`) as Promise<{ status: "PENDING" | "APPROVED" | "DENIED" | "EXPIRED"; token?: string; user?: any }>,
   mfaSetupStart: (challenge?: string) => req("/auth/mfa/setup/start", { method: "POST", body: JSON.stringify(challenge ? { challenge } : {}) }) as Promise<{ secret: string; otpauthUrl: string; qr: string }>,
   mfaSetupConfirm: (code: string, challenge?: string) => req("/auth/mfa/setup/confirm", { method: "POST", body: JSON.stringify(challenge ? { code, challenge } : { code }) }) as Promise<{ recoveryCodes: string[]; token?: string; user?: any }>,
-  mfaStatus: () => req("/auth/mfa/status") as Promise<{ enabled: boolean; enabledAt: string | null; required: boolean; recoveryCodesLeft: number; phoneApproval: boolean }>,
+  mfaStatus: () => req("/auth/mfa/status") as Promise<{ available?: boolean; enabled: boolean; enabledAt: string | null; required: boolean; recoveryCodesLeft: number; phoneApproval: boolean }>,
   mfaRecoveryCodes: (code: string) => req("/auth/mfa/recovery-codes", { method: "POST", body: JSON.stringify({ code }) }) as Promise<{ recoveryCodes: string[] }>,
   mfaDisable: (code: string) => req("/auth/mfa/disable", { method: "POST", body: JSON.stringify({ code }) }),
-  mfaPolicy: () => req("/auth/mfa/policy") as Promise<{ policy: { requiredRoles: string[]; financeSections: boolean; everyone: boolean }; enrolled: { user_id: string; full_name: string | null; email: string; role: string; enabled_at: string; recovery_left: number }[] }>,
+  mfaPolicy: () => req("/auth/mfa/policy") as Promise<{ policy: { requiredRoles: string[]; financeSections: boolean; everyone: boolean }; enrolled: { user_id: string; full_name: string | null; email: string; role: string; enabled_at: string; recovery_left: number }[]; switchedOn?: boolean }>,
+  // Two-step sign-in on/off for the portal and FlowDesk Mobile (admin; off by default).
+  setMfaSwitch: (on: boolean) => req("/auth/mfa/switch", { method: "PUT", body: JSON.stringify({ on }) }) as Promise<{ switchedOn: boolean }>,
   setMfaPolicy: (policy: { requiredRoles: string[]; financeSections: boolean; everyone: boolean }) => req("/auth/mfa/policy", { method: "PUT", body: JSON.stringify(policy) }),
   mfaAdminReset: (userId: string) => req(`/auth/mfa/admin/reset/${userId}`, { method: "POST" }),
   me: () => req("/auth/me"),
@@ -993,6 +995,10 @@ export const api = {
   deleteStandbyFinanceCode: (id: string) => req(`/standby/finance-codes/${id}`, { method: "DELETE" }),
 
   mySignatures: () => req("/signatures/mine"),
+  // Sign a Document > Signed by me / Sent for signing (paginated) and My performance.
+  myDocuments: (p: { view: "signed" | "sent"; state: string; q: string; page: number; pageSize: number }) =>
+    req(`/signatures/my-documents?${new URLSearchParams({ view: p.view, state: p.state, q: p.q, page: String(p.page), pageSize: String(p.pageSize) })}`),
+  mySigningPerformance: (days: number, slaHours: number) => req(`/signatures/my-performance?days=${days}&slaHours=${slaHours}`),
   signature: (id: string) => req(`/signatures/${id}`),
   signatureFileBlob: (id: string) => fetchBlob(`/signatures/${id}/file`),
   uploadAndSignDocument: (form: FormData) => req("/signatures/upload-and-sign", { method: "POST", body: form }),
@@ -1025,6 +1031,9 @@ export const api = {
     req(`/signatures/documents/${id}/annotate-text`, { method: "POST", body: JSON.stringify(data) }),
 
   annotatePdf: (form: FormData) => postForBlob("/pdf-edit/annotate", form),
+  // Sign a Document > Add text > Fill with AI: which label each value goes on.
+  pdfAiFill: (body: { prompt: string; items: { id: string; page: number; text: string; x: number; y: number; field?: boolean }[] }) =>
+    req("/pdf-edit/ai-fill", { method: "POST", body: JSON.stringify(body) }) as Promise<{ fills: { id: string; value: string; where?: "after" | "blank" | "below" | "inside" }[]; note: string; model: string }>,
 
   // Help & Support chat (backend modules/support, under /mobile-app/support)
   supportMine: () => req("/mobile-app/support/me"),

@@ -688,3 +688,112 @@ export async function assertCanSeeDocument(doc: any, actor: { userId: string; ro
   }
   throw forbidden("This document follows an approval route you're not on.");
 }
+
+// ---------------------------------------------------------------------
+// Sign a Document > "Signed by me" and "Sent for signing": one page of the
+// person's own documents with counts per state, for the paginated lists.
+//   signed - every quick sign plus every routed document I put my mark on
+//            (or signed my route step on);
+//   sent   - every routed document I created.
+// state: complete (fully signed / finished), pending (still open), rejected.
+// ---------------------------------------------------------------------
+export type MyDocumentsView = "signed" | "sent";
+export type MyDocumentsState = "all" | "complete" | "pending" | "rejected";
+
+export async function listMyDocuments(input: {
+  userId: string; view: MyDocumentsView; state: MyDocumentsState; q: string; page: number; pageSize: number;
+}) {
+  const source = input.view === "signed"
+    ? `SELECT 'QUICK'::text AS kind, ds.id, ds.title, ds.verification_code, ds.original_file_name AS file_name,
+              'COMPLETED'::text AS status, NULL::uuid AS created_by_id, NULL::text AS created_by_name,
+              '[]'::jsonb AS approval_chain, 0 AS current_step_order,
+              ds.signed_at AS created_at, ds.signed_at AS updated_at, ds.signed_at AS closed_at,
+              ds.signed_at AS my_signed_at, ds.channel AS channel
+         FROM document_signatures ds, _p
+        WHERE ds.signer_id = _p.uid
+       UNION ALL
+       SELECT 'ROUTED', d.id, d.title, d.verification_code, d.original_file_name,
+              d.status, d.created_by_id, cb.full_name,
+              d.approval_chain, d.current_step_order,
+              d.created_at, d.updated_at, d.closed_at,
+              x.my_signed_at, d.channel
+         FROM signable_documents d
+         JOIN users cb ON cb.id = d.created_by_id
+         CROSS JOIN _p
+         CROSS JOIN LATERAL (SELECT COALESCE(
+                (SELECT max(sp.signed_at) FROM document_signature_placements sp WHERE sp.document_id = d.id AND sp.signer_id = _p.uid),
+                (SELECT max((e->>'acted_at')::timestamptz) FROM jsonb_array_elements(d.approval_chain) e
+                  WHERE e->>'approver_id' = _p.uid::text AND e->>'status' = 'SIGNED' AND e->>'acted_at' IS NOT NULL)
+              ) AS my_signed_at) x
+        WHERE d.status <> 'DELETED' AND x.my_signed_at IS NOT NULL`
+    : `SELECT 'ROUTED'::text AS kind, d.id, d.title, d.verification_code, d.original_file_name AS file_name,
+              d.status, d.created_by_id, cb.full_name AS created_by_name,
+              d.approval_chain, d.current_step_order,
+              d.created_at, d.updated_at, d.closed_at,
+              NULL::timestamptz AS my_signed_at, d.channel
+         FROM signable_documents d
+         JOIN users cb ON cb.id = d.created_by_id
+         CROSS JOIN _p
+        WHERE d.created_by_id = _p.uid AND d.status <> 'DELETED'`;
+
+  const stateOf = `CASE status WHEN 'COMPLETED' THEN 'complete' WHEN 'REJECTED' THEN 'rejected' ELSE 'pending' END`;
+  const params = [input.userId, input.q.trim(), input.state, input.pageSize, (input.page - 1) * input.pageSize];
+  const head = `WITH _p AS (SELECT $1::uuid AS uid, $2::text AS q, $3::text AS state, $4::int AS lim, $5::int AS off),
+                     items AS (${source}),
+                     found AS (SELECT items.*, ${stateOf} AS state FROM items, _p
+                                WHERE _p.q = '' OR items.title ILIKE '%' || _p.q || '%'
+                                   OR items.verification_code ILIKE '%' || _p.q || '%'
+                                   OR items.file_name ILIKE '%' || _p.q || '%'
+                                   OR items.created_by_name ILIKE '%' || _p.q || '%')`;
+
+  const [counts, rows] = await Promise.all([
+    query<{ state: string; n: number }>(`${head} SELECT state, count(*)::int AS n FROM found GROUP BY state`, params),
+    query<any>(
+      `${head}
+       SELECT found.* FROM found, _p
+        WHERE _p.state = 'all' OR found.state = _p.state
+        ORDER BY ${input.view === "signed" ? "found.my_signed_at" : "found.created_at"} DESC, found.id
+        LIMIT (SELECT lim FROM _p) OFFSET (SELECT off FROM _p)`,
+      params
+    )
+  ]);
+
+  const c = { all: 0, complete: 0, pending: 0, rejected: 0 };
+  for (const r of counts) { c[r.state as "complete"] = Number(r.n); c.all += Number(r.n); }
+  const total = input.state === "all" ? c.all : c[input.state];
+
+  const items = rows.map((r) => {
+    const chain: RoutingChainStep[] = Array.isArray(r.approval_chain) ? r.approval_chain : [];
+    const signedSteps = chain.filter((s) => s.status === "SIGNED").length;
+    const rejectedStep = chain.find((s) => s.status === "REJECTED");
+    const waiting = r.status === "OPEN" ? chain[r.current_step_order] : undefined;
+    const actedTimes = chain.map((s) => (s.acted_at ? Date.parse(s.acted_at) : 0)).filter(Boolean);
+    const finished = r.status === "COMPLETED" || r.status === "REJECTED"
+      ? (actedTimes.length ? new Date(Math.max(...actedTimes)).toISOString() : r.closed_at)
+      : null;
+    return {
+      kind: r.kind as "QUICK" | "ROUTED",
+      id: r.id,
+      title: r.title,
+      verificationCode: r.verification_code,
+      fileName: r.file_name,
+      state: r.state as "complete" | "pending" | "rejected",
+      status: r.status,
+      createdByName: r.created_by_name,
+      createdByMe: r.created_by_id === input.userId,
+      sentAt: r.kind === "ROUTED" ? r.created_at : null,
+      mySignedAt: r.my_signed_at,
+      finishedAt: finished,
+      steps: chain.length,
+      signedSteps,
+      signers: chain.map((s) => ({ name: s.approver_name, status: s.status, actedAt: s.acted_at })),
+      waitingOn: waiting ? waiting.approver_name : null,
+      waitingSince: waiting ? (r.current_step_order > 0 ? chain[r.current_step_order - 1]?.acted_at ?? r.created_at : r.created_at) : null,
+      isMyTurn: !!waiting && waiting.approver_id === input.userId,
+      rejectedBy: rejectedStep ? rejectedStep.approver_name : null,
+      rejectReason: rejectedStep ? rejectedStep.comment : null,
+      channel: r.channel
+    };
+  });
+  return { items, total, page: input.page, pageSize: input.pageSize, counts: c };
+}

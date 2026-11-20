@@ -42,7 +42,9 @@ const RULES = [
 ].join("\n");
 
 // One answer from the configured models, trying the next on failure.
-export async function aiComplete(userId: string, system: string, user: string, maxTokens = 4000): Promise<{ text: string; model: string }> {
+// timeoutMs is per model: an interactive caller (Fill with AI) moves on to the
+// next model sooner than a long write-up does.
+export async function aiComplete(userId: string, system: string, user: string, maxTokens = 4000, timeoutMs = 120_000): Promise<{ text: string; model: string }> {
   const config = await loadAiConfig();
   if (!aiConfigured(config)) throw badRequest("AI isn't set up yet - an admin can turn it on under AI Assistant settings.");
   const targets = targetsFor(config, await userModelPick(userId).catch(() => null));
@@ -54,7 +56,7 @@ export async function aiComplete(userId: string, system: string, user: string, m
         if (!t.apiKey) continue;
         const r = await new Anthropic({ apiKey: t.apiKey }).messages.create(
           { model: t.model, max_tokens: maxTokens, system, messages: [{ role: "user", content: user }] },
-          { timeout: 120_000 }
+          { timeout: timeoutMs }
         );
         text = r.content.map((b: any) => (b.type === "text" ? b.text : "")).join("");
       } else {
@@ -62,7 +64,7 @@ export async function aiComplete(userId: string, system: string, user: string, m
           method: "POST",
           headers: { "Content-Type": "application/json", ...(t.apiKey ? { Authorization: `Bearer ${t.apiKey}` } : {}) },
           body: JSON.stringify({ model: t.model, max_tokens: maxTokens, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
-          signal: AbortSignal.timeout(120_000)
+          signal: AbortSignal.timeout(timeoutMs)
         });
         if (!r.ok) throw new Error(`${t.service} returned ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
         const j: any = await r.json();

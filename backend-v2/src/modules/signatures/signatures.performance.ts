@@ -215,3 +215,169 @@ export async function getSigningPerformance(days: number, slaHours: number) {
       .sort((a, b) => b.waiting - a.waiting || b.signatures - a.signatures || b.sent - a.sent)
   };
 }
+
+// ---------------------------------------------------------------------
+// Sign a Document > My performance: the same measures as the admin view,
+// for one person only - what they signed, how fast they act when a
+// document waits on them (against the company median), what's waiting on
+// them now, and how the documents they sent are doing.
+// ---------------------------------------------------------------------
+export async function getMySigningPerformance(userId: string, days: number, slaHours: number) {
+  await ensureSignaturesSchema();
+  const now = Date.now();
+  const since = new Date(now - days * 24 * HOUR);
+
+  const [mine, quick, placed, everyone] = await Promise.all([
+    // Documents I sent or sit on the route of.
+    query<DocRow>(
+      `SELECT d.id, d.title, d.status, d.created_at, d.closed_at, d.approval_chain, d.current_step_order,
+              d.channel, d.created_by_id, u.full_name AS creator_name
+         FROM signable_documents d
+         JOIN users u ON u.id = d.created_by_id
+        WHERE d.status <> 'DELETED'
+          AND (d.created_by_id = $1::uuid
+               OR d.approval_chain @> jsonb_build_array(jsonb_build_object('approver_id', $1::text)))
+          AND (d.created_at >= $2 OR d.status = 'OPEN'
+               OR EXISTS (SELECT 1 FROM jsonb_array_elements(d.approval_chain) e
+                           WHERE e->>'approver_id' = $1::text AND (e->>'acted_at')::timestamptz >= $2))`,
+      [userId, since]
+    ),
+    query<SignRow & { document_id: string | null }>(
+      `SELECT signer_id, signed_at, channel, id AS document_id FROM document_signatures WHERE signer_id = $1 AND signed_at >= $2`,
+      [userId, since]
+    ),
+    query<SignRow & { document_id: string }>(
+      `SELECT signer_id, signed_at, channel, document_id FROM document_signature_placements WHERE signer_id = $1 AND signed_at >= $2`,
+      [userId, since]
+    ),
+    // Everyone's route steps acted in the period, for the company benchmark.
+    query<{ hours: number }>(
+      `SELECT EXTRACT(EPOCH FROM ((e.step->>'acted_at')::timestamptz -
+                COALESCE(CASE WHEN e.ord > 1 THEN (d.approval_chain -> (e.ord::int - 2) ->> 'acted_at')::timestamptz END, d.created_at))) / 3600 AS hours
+         FROM signable_documents d,
+              jsonb_array_elements(d.approval_chain) WITH ORDINALITY AS e(step, ord)
+        WHERE e.step->>'status' IN ('SIGNED','REJECTED')
+          AND (e.step->>'acted_at')::timestamptz >= $1`,
+      [since]
+    )
+  ]);
+
+  // How fast I act when a document waits on me.
+  const response: number[] = [];
+  let signedSteps = 0;
+  let rejectedSteps = 0;
+  const waitingOnMe: { id: string; title: string; sentBy: string | null; step: number; steps: number; waitingHours: number }[] = [];
+  for (const d of mine) {
+    const chain = d.approval_chain || [];
+    chain.forEach((s, i) => {
+      if (s.approver_id !== userId || s.status === "PENDING" || !s.acted_at) return;
+      if (Date.parse(s.acted_at) < since.getTime()) return;
+      const h = (Date.parse(s.acted_at) - stepStart(d, i).getTime()) / HOUR;
+      if (h < 0) return;
+      response.push(h);
+      if (s.status === "REJECTED") rejectedSteps++; else signedSteps++;
+    });
+    if (d.status === "OPEN" && chain[d.current_step_order]?.approver_id === userId) {
+      waitingOnMe.push({
+        id: d.id, title: d.title, sentBy: d.creator_name, step: d.current_step_order + 1, steps: chain.length,
+        waitingHours: (now - stepStart(d, d.current_step_order).getTime()) / HOUR
+      });
+    }
+  }
+
+  // Documents I sent.
+  const sent = mine.filter((d) => d.created_by_id === userId && d.created_at >= since);
+  const completed = sent.filter((d) => d.status === "COMPLETED");
+  const turnaround = completed
+    .map((d) => { const t = finishedAt(d); return t ? (t.getTime() - d.created_at.getTime()) / HOUR : null; })
+    .filter((h): h is number => h !== null && h >= 0);
+  const waitingOnOthers = mine
+    .filter((d) => d.created_by_id === userId && d.status === "OPEN" && d.current_step_order < (d.approval_chain || []).length
+      && d.approval_chain![d.current_step_order].approver_id !== userId) // waiting on me is counted above
+    .map((d) => {
+      const chain = d.approval_chain!;
+      return {
+        id: d.id, title: d.title, approverName: chain[d.current_step_order].approver_name,
+        step: d.current_step_order + 1, steps: chain.length,
+        waitingHours: (now - stepStart(d, d.current_step_order).getTime()) / HOUR
+      };
+    });
+
+  const all = everyone.map((r) => Number(r.hours)).filter((h) => Number.isFinite(h) && h >= 0);
+  const channels = { web: 0, mobile: 0, unknown: 0 };
+  for (const s of [...quick, ...placed]) {
+    if (s.channel === "MOBILE") channels.mobile++;
+    else if (s.channel === "WEB") channels.web++;
+    else channels.unknown++;
+  }
+
+  const byWeek = days > 90;
+  const bucketOf = (t: Date) => {
+    if (!byWeek) return dayOf(t);
+    const d = new Date(dayOf(t) + "T00:00:00Z");
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    return d.toISOString().slice(0, 10);
+  };
+  const series = new Map<string, { day: string; signatures: number; sent: number; completed: number }>();
+  for (let t = since.getTime(); t <= now; t += 24 * HOUR) {
+    const k = bucketOf(new Date(t));
+    if (!series.has(k)) series.set(k, { day: k, signatures: 0, sent: 0, completed: 0 });
+  }
+  const bump = (t: Date | null, key: "signatures" | "sent" | "completed") => {
+    if (!t || t < since) return;
+    const row = series.get(bucketOf(t));
+    if (row) row[key]++;
+  };
+  for (const s of [...quick, ...placed]) bump(s.signed_at, "signatures");
+  for (const d of sent) bump(d.created_at, "sent");
+  for (const d of completed) bump(finishedAt(d), "completed");
+
+  const withinSla = response.filter((h) => h <= slaHours).length;
+  return {
+    days,
+    slaHours,
+    bucket: byWeek ? "week" : "day",
+    signing: {
+      signatures: quick.length + placed.length,
+      quickSigns: quick.length,
+      routedSigns: placed.length,
+      documents: quick.length + new Set(placed.map((p) => p.document_id)).size,
+      channels
+    },
+    responding: {
+      stepsActed: response.length,
+      signed: signedSteps,
+      rejected: rejectedSteps,
+      medianHours: round1(median(response)),
+      avgHours: round1(avg(response)),
+      fastestHours: response.length ? round1(Math.min(...response)) : null,
+      slowestHours: response.length ? round1(Math.max(...response)) : null,
+      withinSla: pct(withinSla, response.length),
+      companyMedianHours: round1(median(all)),
+      companyWithinSla: pct(all.filter((h) => h <= slaHours).length, all.length)
+    },
+    waitingOnMe: {
+      count: waitingOnMe.length,
+      overdue: waitingOnMe.filter((w) => w.waitingHours > slaHours).length,
+      oldestHours: waitingOnMe.length ? round1(Math.max(...waitingOnMe.map((w) => w.waitingHours))) : null,
+      items: waitingOnMe
+        .sort((a, b) => b.waitingHours - a.waitingHours)
+        .slice(0, 20)
+        .map((w) => ({ ...w, waitingHours: round1(w.waitingHours)!, overdue: w.waitingHours > slaHours }))
+    },
+    sent: {
+      sent: sent.length,
+      completed: completed.length,
+      rejected: sent.filter((d) => d.status === "REJECTED").length,
+      open: sent.filter((d) => d.status === "OPEN").length,
+      completionRate: pct(completed.length, sent.length),
+      turnaroundMedianHours: round1(median(turnaround)),
+      turnaroundAvgHours: round1(avg(turnaround)),
+      waitingOnOthers: waitingOnOthers
+        .sort((a, b) => b.waitingHours - a.waitingHours)
+        .slice(0, 20)
+        .map((w) => ({ ...w, waitingHours: round1(w.waitingHours)!, overdue: w.waitingHours > slaHours }))
+    },
+    series: [...series.values()]
+  };
+}

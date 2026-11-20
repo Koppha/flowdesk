@@ -28,25 +28,25 @@ type Perf = {
   }[];
 };
 
-const PERIODS = [7, 30, 90, 365];
-const SLAS = [24, 48, 72];
+export const PERIODS = [7, 30, 90, 365];
+export const SLAS = [24, 48, 72];
 
 const statCard: CSSProperties = { flex: "1 1 130px", border: "1px solid var(--border)", borderRadius: 10, padding: 14 };
-const sectionLabel: CSSProperties = { fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", marginBottom: 8 };
-const th: CSSProperties = { padding: "8px 10px", fontWeight: 600, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap" };
-const td: CSSProperties = { padding: "7px 10px", whiteSpace: "nowrap" };
+export const sectionLabel: CSSProperties = { fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", marginBottom: 8 };
+export const th: CSSProperties = { padding: "8px 10px", fontWeight: 600, borderBottom: "1px solid var(--border)", whiteSpace: "nowrap" };
+export const td: CSSProperties = { padding: "7px 10px", whiteSpace: "nowrap" };
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
 /** 0.4 -> "24 min", 5.2 -> "5.2 h", 75 -> "3.1 days". */
-function dur(h: number | null | undefined) {
+export function dur(h: number | null | undefined) {
   if (h === null || h === undefined) return "–";
   if (h < 1) return `${Math.max(1, Math.round(h * 60))} min`;
   if (h < 48) return `${Math.round(h * 10) / 10} h`;
   return `${Math.round((h / 24) * 10) / 10} days`;
 }
-const pctText = (n: number | null) => (n === null ? "–" : `${n}%`);
+export const pctText = (n: number | null) => (n === null ? "–" : `${n}%`);
 
-function Stat({ value, label, hint, tone }: { value: number | string; label: string; hint?: string; tone?: "bad" | "good" }) {
+export function Stat({ value, label, hint, tone }: { value: number | string; label: string; hint?: string; tone?: "bad" | "good" }) {
   return (
     <div style={statCard} title={hint}>
       <div style={{ fontSize: 22, fontWeight: 700, color: tone === "bad" ? "#dc2626" : tone === "good" ? "#0f9d58" : undefined }}>{value}</div>
@@ -56,7 +56,7 @@ function Stat({ value, label, hint, tone }: { value: number | string; label: str
 }
 
 // Signatures per day (or week) - plain bars, no chart library, same as Mobile App > Analytics.
-function SeriesBars({ series, bucket }: { series: Perf["series"]; bucket: Perf["bucket"] }) {
+export function SeriesBars({ series, bucket }: { series: Perf["series"]; bucket: Perf["bucket"] }) {
   const max = Math.max(1, ...series.map((d) => d.signatures));
   const label = (d: Perf["series"][number]) =>
     `${bucket === "week" ? "Week of " : ""}${shortDate(d.day)}: ${d.signatures} signature${d.signatures === 1 ? "" : "s"}, ${d.sent} sent, ${d.completed} fully signed`;
@@ -76,7 +76,7 @@ function SeriesBars({ series, bucket }: { series: Perf["series"]; bucket: Perf["
   );
 }
 
-function Picker<T extends number>({ value, options, onChange, format }: { value: T; options: T[]; onChange: (v: T) => void; format: (v: T) => string }) {
+export function Picker<T extends number>({ value, options, onChange, format }: { value: T; options: T[]; onChange: (v: T) => void; format: (v: T) => string }) {
   return (
     <div style={{ display: "inline-flex", border: "1px solid var(--border)", borderRadius: 7, overflow: "hidden" }}>
       {options.map((o) => (

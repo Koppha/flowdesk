@@ -5,10 +5,13 @@ import SignatureUpload from "./components/SignatureUpload";
 import PdfPlacePicker, { SignatureMarkPreview, type PlacePosition } from "./components/PdfPlacePicker";
 import { api, getUserFromToken, openBlobInNewTab } from "./api";
 import { ApproverCombobox, type DirectoryUser } from "./shared/ApproverCombobox";
-import { FileSignature, Upload, Eraser, CheckCircle2, Copy, Download, Eye, ShieldCheck, BookmarkCheck, XCircle, Send, PenLine, BarChart3 } from "lucide-react";
+import { FileSignature, Upload, Eraser, CheckCircle2, Copy, Download, Eye, ShieldCheck, BookmarkCheck, XCircle, Send, PenLine, BarChart3, FileCheck2, Inbox as InboxIcon, Gauge } from "lucide-react";
 import SignRoutingDocument from "./SignRoutingDocument";
 import PdfTextEditor from "./PdfTextEditor";
+import AiFillBox from "./components/AiFillBox";
 import SignPerformance from "./SignPerformance";
+import SignMyDocuments from "./SignMyDocuments";
+import MySignPerformance from "./MySignPerformance";
 import Swal from "sweetalert2";
 
 // Tier A (audit-trail based) electronic signature: no third-party provider,
@@ -142,9 +145,16 @@ export default function SignDocument() {
   }, []);
   const directory: DirectoryUser[] = companyDirectory.filter((s) => s.id !== me?.userId);
 
-  const [mode, setMode] = useState<"quick" | "routing" | "annotate" | "performance">(() => (
+  const [mode, setMode] = useState<"quick" | "routing" | "annotate" | "performance" | "signed" | "sent" | "myPerformance">(() => (
     new URLSearchParams(window.location.search).get("signDoc") ? "routing" : "quick"
   ));
+  // A document picked from Signed by me / Sent for signing / My performance,
+  // opened in Request Signature. The counter re-opens the same one if picked again.
+  const [openRequest, setOpenRequest] = useState<{ id: string; n: number } | null>(null);
+  const openInRequestSignature = (id: string) => {
+    setOpenRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
+    setMode("routing");
+  };
 
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
@@ -353,30 +363,49 @@ export default function SignDocument() {
           ? "Ask several people to sign a document in turn, each placing their mark exactly where it belongs on the page — for example a multi-manager sign-off form."
           : mode === "performance"
           ? "How much gets signed, how fast documents get fully signed, and who documents are waiting on — across the web portal and the mobile app."
+          : mode === "signed"
+          ? "Every document you have signed - quick signs and documents sent to you - and whether everyone else has signed it yet."
+          : mode === "sent"
+          ? "Documents you sent to others for signing, who has signed, and who each one is waiting on."
+          : mode === "myPerformance"
+          ? "How much you sign, how quickly you act when a document waits on you, and how the documents you sent are doing."
           : "Add text anywhere on a PDF before signing or sending it — no signing, no sharing, just a quick fix."}
       </div>
 
-      <div style={{ display: "flex", gap: 8, marginBottom: 22 }}>
-        <button type="button" onClick={() => setMode("quick")} style={{ padding: "7px 14px", borderRadius: 7, fontSize: 12, cursor: "pointer", border: mode === "quick" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "quick" ? "#eff6ff" : "var(--surface-soft)", color: mode === "quick" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+      <div style={{ display: "flex", gap: 6, marginBottom: 22, flexWrap: "wrap" }}>
+        <button type="button" onClick={() => setMode("quick")} style={{ padding: "7px 11px", borderRadius: 7, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap", border: mode === "quick" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "quick" ? "#eff6ff" : "var(--surface-soft)", color: mode === "quick" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
           <FileSignature size={13} /> Quick Sign
         </button>
-        <button type="button" onClick={() => setMode("routing")} style={{ padding: "7px 14px", borderRadius: 7, fontSize: 12, cursor: "pointer", border: mode === "routing" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "routing" ? "#eff6ff" : "var(--surface-soft)", color: mode === "routing" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+        <button type="button" onClick={() => setMode("routing")} style={{ padding: "7px 11px", borderRadius: 7, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap", border: mode === "routing" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "routing" ? "#eff6ff" : "var(--surface-soft)", color: mode === "routing" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
           <Send size={13} /> Request Signature (multi-signer)
         </button>
-        <button type="button" onClick={() => setMode("annotate")} style={{ padding: "7px 14px", borderRadius: 7, fontSize: 12, cursor: "pointer", border: mode === "annotate" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "annotate" ? "#eff6ff" : "var(--surface-soft)", color: mode === "annotate" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+        <button type="button" onClick={() => setMode("annotate")} style={{ padding: "7px 11px", borderRadius: 7, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap", border: mode === "annotate" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "annotate" ? "#eff6ff" : "var(--surface-soft)", color: mode === "annotate" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
           <PenLine size={13} /> Add Text to PDF
         </button>
+        <button type="button" onClick={() => setMode("signed")} style={{ padding: "7px 11px", borderRadius: 7, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap", border: mode === "signed" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "signed" ? "#eff6ff" : "var(--surface-soft)", color: mode === "signed" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+          <FileCheck2 size={13} /> Signed by me
+        </button>
+        <button type="button" onClick={() => setMode("sent")} style={{ padding: "7px 11px", borderRadius: 7, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap", border: mode === "sent" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "sent" ? "#eff6ff" : "var(--surface-soft)", color: mode === "sent" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+          <InboxIcon size={13} /> Sent for signing
+        </button>
+        <button type="button" onClick={() => setMode("myPerformance")} style={{ padding: "7px 11px", borderRadius: 7, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap", border: mode === "myPerformance" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "myPerformance" ? "#eff6ff" : "var(--surface-soft)", color: mode === "myPerformance" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+          <Gauge size={13} /> My performance
+        </button>
         {isAdmin && (
-          <button type="button" onClick={() => setMode("performance")} style={{ padding: "7px 14px", borderRadius: 7, fontSize: 12, cursor: "pointer", border: mode === "performance" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "performance" ? "#eff6ff" : "var(--surface-soft)", color: mode === "performance" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
-            <BarChart3 size={13} /> Performance
+          <button type="button" onClick={() => setMode("performance")} style={{ padding: "7px 11px", borderRadius: 7, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap", border: mode === "performance" ? "1px solid #3b82f6" : "1px solid var(--border)", background: mode === "performance" ? "#eff6ff" : "var(--surface-soft)", color: mode === "performance" ? "#1d4ed8" : "var(--text)", fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+            <BarChart3 size={13} /> Company performance
           </button>
         )}
       </div>
 
       {mode === "performance" && isAdmin ? (
         <SignPerformance />
+      ) : mode === "signed" || mode === "sent" ? (
+        <SignMyDocuments key={mode} view={mode} onOpen={openInRequestSignature} />
+      ) : mode === "myPerformance" ? (
+        <MySignPerformance onOpen={openInRequestSignature} />
       ) : mode === "routing" ? (
-        <SignRoutingDocument />
+        <SignRoutingDocument key={openRequest?.n ?? 0} openId={openRequest?.id ?? null} />
       ) : mode === "annotate" ? (
         <PdfTextEditor />
       ) : (
@@ -421,6 +450,22 @@ export default function SignDocument() {
               <input type="file" accept="application/pdf" style={{ display: "none" }} onChange={(e) => { setFile(e.target.files?.[0] || null); setPlacePos(null); }} />
             </label>
           </Field>
+          {/* Fill the form with AI before signing: the filled copy replaces the
+              file, so the preview and the signed PDF both show it. */}
+          {file && (
+            <AiFillBox
+              docKey={`${file.name}-${file.size}-${file.lastModified}`}
+              applyLabel="Add to the PDF"
+              getPdf={async () => (await import("pdfjs-dist")).getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise}
+              onApply={async (placements) => {
+                const form = new FormData();
+                form.append("file", file);
+                form.append("annotations", JSON.stringify(placements.map((pl) => ({ ...pl, color: "#111827" }))));
+                const blob: Blob = await api.annotatePdf(form);
+                setFile(new File([blob], file.name, { type: "application/pdf" }));
+              }}
+            />
+          )}
         </div>
 
         <div>

@@ -8,7 +8,7 @@ import { logger } from "../../lib/logger.js";
 import { loginLimiter } from "../../middleware/rateLimit.js";
 import {
   challengeByToken, challengeStatus, confirmSetup, consumeChallenge, createChallenge, decideApproval, disableMfa, ensureMfaSchema,
-  getMfaPolicy, getMfaStatus, isMfaRequired, pendingApprovals, pushApprovalRequest, recordFailedAttempt, regenerateRecoveryCodes,
+  getMfaPolicy, getMfaStatus, isMfaRequired, isMfaSwitchedOn, setMfaSwitchedOn, pendingApprovals, pushApprovalRequest, recordFailedAttempt, regenerateRecoveryCodes,
   setMfaPolicy, startSetup, verifyCode, type Challenge
 } from "../../lib/mfa.js";
 
@@ -30,6 +30,8 @@ const ipOf = (req: Request) => (String(req.headers["x-forwarded-for"] || "").spl
  * the two-step sign-in this user still has to pass.
  */
 export async function completeLogin(req: Request, user: LoginUser, username: string, issue: Issue) {
+  // Switched off by the admin: password only, portal and app alike.
+  if (!(await isMfaSwitchedOn())) return issue(user, username);
   const status = await getMfaStatus(user.id, String(user.role));
   const client = clientOf(req);
   // FlowDesk Mobile before two-step sign-in (1.0.10 and older) would take the
@@ -132,6 +134,7 @@ export function createMfaRouter(issue: Issue) {
 
   router.post("/setup/start", async (req: AuthedRequest, res, next) => {
     try {
+      if (!(await isMfaSwitchedOn())) throw badRequest("Two-step sign-in is switched off. Please ask the system administrator.");
       const { userId, label } = await setupUser(req);
       const { secret, otpauthUrl } = await startSetup(userId, label);
       const qr = await QRCode.toDataURL(otpauthUrl, { margin: 1, width: 220 });
@@ -223,7 +226,7 @@ export function createMfaRouter(issue: Issue) {
            FROM user_mfa m JOIN users u ON u.id = m.user_id
           WHERE m.enabled_at IS NOT NULL ORDER BY u.full_name NULLS LAST`
       );
-      return res.json({ policy: await getMfaPolicy(), enrolled });
+      return res.json({ policy: await getMfaPolicy(), enrolled, switchedOn: await isMfaSwitchedOn() });
     } catch (err) {
       return next(err);
     }
@@ -238,6 +241,19 @@ export function createMfaRouter(issue: Issue) {
       await setMfaPolicy(parsed.data);
       logger.info("mfa_policy_changed", { by: req.user!.userId, ...parsed.data });
       return res.json({ policy: parsed.data });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // The on/off for two-step sign-in (portal + FlowDesk Mobile). Off by default.
+  router.put("/switch", requireAuth, requireRole(["ADMIN"]), async (req: AuthedRequest, res, next) => {
+    try {
+      const parsed = z.object({ on: z.boolean() }).safeParse(req.body);
+      if (!parsed.success) throw badRequest("Invalid request");
+      await setMfaSwitchedOn(parsed.data.on);
+      logger.info("mfa_switched", { by: req.user!.userId, on: parsed.data.on });
+      return res.json({ switchedOn: parsed.data.on });
     } catch (err) {
       return next(err);
     }

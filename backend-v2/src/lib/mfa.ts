@@ -4,7 +4,18 @@ import { query } from "./db.js";
 import { logger, serializeError } from "./logger.js";
 import { sendPushToUser } from "./push.js";
 import { isPushEnabled } from "./pushTokens.js";
-import { getStringSystemSetting, setStringSystemSetting } from "./systemSettings.js";
+import { getBooleanSystemSetting, getStringSystemSetting, setBooleanSystemSetting, setStringSystemSetting, SYSTEM_SETTING_KEYS } from "./systemSettings.js";
+
+// The admin's on/off for two-step sign-in, portal and FlowDesk Mobile alike.
+// Off (the default): sign-in is password only for everyone - nobody is asked
+// for a code or to set one up, even if they enrolled before; their setup is
+// kept for when it's switched back on.
+export async function isMfaSwitchedOn(): Promise<boolean> {
+  return getBooleanSystemSetting(SYSTEM_SETTING_KEYS.mfaEnabled, false);
+}
+export async function setMfaSwitchedOn(on: boolean) {
+  await setBooleanSystemSetting(SYSTEM_SETTING_KEYS.mfaEnabled, on);
+}
 
 // Two-step sign-in (CBL/LCA DFS Security Guidelines 3.2.5 - MFA, no SMS).
 //
@@ -165,6 +176,7 @@ export async function setMfaPolicy(p: MfaPolicy) {
 
 /** Must this user use two-step sign-in? (Their role, or a finance Department.) */
 export async function isMfaRequired(userId: string, role: string): Promise<boolean> {
+  if (!(await isMfaSwitchedOn())) return false;
   const policy = await getMfaPolicy();
   if (policy.everyone || policy.requiredRoles.includes(role)) return true;
   if (!policy.financeSections) return false;
@@ -186,6 +198,8 @@ export async function getMfaStatus(userId: string, role: string) {
   const r = await row(userId);
   const pushRows = await query<{ n: number }>(`SELECT count(*)::int AS n FROM mobile_push_tokens WHERE user_id = $1`, [userId]).catch(() => [{ n: 0 }]);
   return {
+    // Admin switch: off = nobody is asked for a code, whatever their own setup.
+    available: await isMfaSwitchedOn(),
     enabled: Boolean(r?.enabled_at && r.secret_enc),
     enabledAt: r?.enabled_at ?? null,
     required: await isMfaRequired(userId, role),

@@ -31,6 +31,9 @@ export const SYSTEM_SETTING_KEYS = {
   // Claims (a trip already taken with no advance, Advances > Claims). A new
   // process: off until an admin switches it on under Process.
   claimsModuleEnabled: "claims_module_enabled",
+  // Two-step sign-in (lib/mfa.ts) for the portal and FlowDesk Mobile. Off
+  // until an admin switches it on (Settings > Two-step sign-in).
+  mfaEnabled: "mfa_enabled",
   // Push + email reminders to travellers to clear their advances (ai/clearance-reminders.ts). Off until an admin switches it on.
   clearanceRemindersEnabled: "clearance_reminders_enabled",
   salaryAdvanceEnabled: "salary_advance_enabled",
