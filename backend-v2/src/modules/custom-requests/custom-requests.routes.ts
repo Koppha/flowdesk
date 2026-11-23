@@ -17,7 +17,7 @@ import { resolveCustomRequestPdfData, getFieldCatalogFor } from "../../lib/pdf/p
 import { renderPdfTemplate, type PdfLetterhead } from "../../lib/pdf/genericPdfRenderer.js";
 import { renderChangeRequestFormPdf } from "../../lib/pdf/changeRequestFormPdf.js";
 import { loadChangeRequestFormData } from "./change-form-pdf.js";
-import { acknowledgeCollection, createProvisioningTaskForSubmission, getProvisioningStatusForSubmission } from "../it-provisioning/it-provisioning.service.js";
+import { acknowledgeCollection, createProvisioningTaskForSubmission, getProvisioningStatusForSubmission, waitingForStockSql } from "../it-provisioning/it-provisioning.service.js";
 import { baselineBrsDocument, recordBrsRevision, returnBrsDocumentToDraft } from "../brs/brs.service.js";
 import { isPeriodLocked } from "../attendance/attendance.routes.js";
 import { getChangesDuringApproval } from "../../lib/approvalChanges.js";
@@ -632,7 +632,8 @@ customRequestsRouter.get("/mine", async (req: AuthedRequest, res, next) => {
                 '[]'
               ) AS attachments,
               (SELECT json_build_object('status', t.status, 'assigned_to_name', ito.full_name, 'asset_number', d.asset_number,
-                                        'ready_for_collection_at', t.ready_for_collection_at, 'collection_acknowledged_at', t.collection_acknowledged_at)
+                                        'ready_for_collection_at', t.ready_for_collection_at, 'collection_acknowledged_at', t.collection_acknowledged_at,
+                                        'waiting_for_stock', ${waitingForStockSql("t", "s")})
                  FROM it_provisioning_tasks t
                  LEFT JOIN users ito ON ito.id = t.assigned_to_id
                  LEFT JOIN it_devices d ON d.id = t.device_id

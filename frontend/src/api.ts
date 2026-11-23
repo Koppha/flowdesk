@@ -871,6 +871,8 @@ export const api = {
   runApprovalReassignmentSweep: () => req("/admin/approval-maintenance/reassign-pending-approvals", { method: "POST" }),
 
   itProvisioningAccess: () => req("/it-provisioning/access"),
+  // Computers in stock by type, for everyone (counts only).
+  computerStock: () => req("/it-provisioning/stock") as Promise<{ in_stock: number; by_type: Record<string, number> }>,
   itProvisioningItStaff: () => req("/it-provisioning/it-staff"),
   itProvisioningList: (params: Record<string, string> = {}) => {
     const qs = new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([, v]) => v))).toString();

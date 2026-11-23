@@ -129,7 +129,7 @@ type Submission = {
   cancel_comment?: string | null;
   cancelled_at?: string | null;
   // Computer Request only: where IT Provisioning is up to.
-  it_provisioning?: { status: string; assigned_to_name: string | null; asset_number: string | null; ready_for_collection_at: string | null; collection_acknowledged_at: string | null } | null;
+  it_provisioning?: { status: string; assigned_to_name: string | null; asset_number: string | null; ready_for_collection_at: string | null; collection_acknowledged_at: string | null; waiting_for_stock?: boolean } | null;
   attachments?: Attachment[];
   // Change Request collaboration
   updated_at?: string;
@@ -659,6 +659,9 @@ function computeTableSummary(cfg: TableFieldConfig | null | undefined, rows: Tab
 
 export default function CustomRequestsHub({ profile, requestDirectory, onBack, deepLink, onDeepLinkConsumed, typeId }: CustomRequestsHubProps) {
   const [tab, setTab] = useState<"NEW" | "MINE" | "APPROVED" | "ASSIGNED" | "SHARED">("NEW");
+  // Computer Request: how many computers IT has in stock, so the requester
+  // knows up front when there are none (null = not loaded / couldn't check).
+  const [computerStock, setComputerStock] = useState<{ in_stock: number; by_type: Record<string, number> } | null>(null);
   const [shared, setShared] = useState<Array<Submission & { requester_name?: string | null; distributed_at?: string; distributed_by_name?: string | null; distribution_message?: string | null }>>([]);
   const [sharedLoading, setSharedLoading] = useState(false);
   const [distributingId, setDistributingId] = useState<string | null>(null);
@@ -723,6 +726,15 @@ export default function CustomRequestsHub({ profile, requestDirectory, onBack, d
   const [attendancePeriodLocked, setAttendancePeriodLocked] = useState(false);
 
   const selectedType = types.find((t) => t.id === selectedTypeId) || null;
+  const isComputerRequestForm = selectedType?.code === "COMPUTER_REQUEST" && tab === "NEW";
+  useEffect(() => {
+    if (!isComputerRequestForm) return;
+    let cancelled = false;
+    api.computerStock()
+      .then((s) => { if (!cancelled) setComputerStock(s); })
+      .catch(() => { if (!cancelled) setComputerStock(null); });
+    return () => { cancelled = true; };
+  }, [isComputerRequestForm]);
   const isChangeRequestType = selectedType?.code === "CHANGE_REQUEST";
   // The three lists: search + pages of 10.
   const crText = (s: any) => [s.data?.description_of_change, s.request_type_name, String(s.status || "").replace(/_/g, " "), s.requester_name, s.distributed_by_name, s.id].filter(Boolean).join(" ");
@@ -1938,6 +1950,17 @@ export default function CustomRequestsHub({ profile, requestDirectory, onBack, d
               </div>
 
               <div className="custom-request-form-body">
+              {selectedType?.code === "COMPUTER_REQUEST" && computerStock && (
+                computerStock.in_stock === 0 ? (
+                  <div className="custom-request-note" role="status" style={{ marginBottom: 12, background: "#fef3c7", border: "1px solid #f59e0b", color: "#78350f", borderRadius: 8, padding: "10px 12px" }}>
+                    <strong>There are no computers in stock right now.</strong> You can still submit your request — IT will source a laptop or desktop for you, so it may take longer than usual.
+                  </div>
+                ) : (
+                  <div className="custom-request-note custom-request-note-neutral" role="status" style={{ marginBottom: 12 }}>
+                    In stock right now: {Object.entries(computerStock.by_type).map(([t, n]) => `${n} ${t.toLowerCase()}${n === 1 ? "" : "s"}`).join(", ")}.
+                  </div>
+                )
+              )}
               {crNeedsDraft && (
                 <div className="custom-request-note custom-request-note-neutral" style={{ marginBottom: 12 }}>
                   A Change Request starts as a draft. Fill in what you can, save it and invite the people who'll work on it with you (co-owners, co-writers, sections). When it's ready, open the draft and choose <strong>Submit for approval</strong> to pick the approvers.
@@ -2296,10 +2319,17 @@ export default function CustomRequestsHub({ profile, requestDirectory, onBack, d
                       >
                         <div style={{ fontSize: 13 }}>
                           <span style={{ fontWeight: 700 }}>IT Provisioning: </span>
-                          {IT_STAGE_TEXT[s.it_provisioning.status] || s.it_provisioning.status}
+                          {s.it_provisioning.waiting_for_stock ? (
+                            <span style={{ background: "#fef3c7", color: "#78350f", border: "1px solid #f59e0b", borderRadius: 999, padding: "1px 8px", fontWeight: 600 }}>Waiting for stock</span>
+                          ) : (IT_STAGE_TEXT[s.it_provisioning.status] || s.it_provisioning.status)}
                           {s.it_provisioning.assigned_to_name && !["COMPLETED"].includes(s.it_provisioning.status) ? ` — ${s.it_provisioning.assigned_to_name}` : ""}
                           {s.it_provisioning.asset_number ? ` (asset ${s.it_provisioning.asset_number})` : ""}
                         </div>
+                        {s.it_provisioning.waiting_for_stock && (
+                          <div style={{ fontSize: 12, color: "var(--muted)", flexBasis: "100%" }}>
+                            IT has no {String(s.data?.computer_type || "computer").toLowerCase()} in stock right now. Your request is approved and stays in the queue - IT will prepare one as soon as stock arrives.
+                          </div>
+                        )}
                         {["READY_FOR_COLLECTION", "HANDED_OVER"].includes(s.it_provisioning.status) && (
                           <button className="ep-btn" style={{ fontSize: 12, padding: "6px 12px" }} disabled={acknowledgingId === s.id} onClick={() => void handleAcknowledgeCollection(s.id)}>
                             {acknowledgingId === s.id ? "Confirming…" : "I've collected my computer"}

@@ -129,12 +129,14 @@ const ADMIN_GUIDE = `This person is an administrator: FlowDesk shows them everyt
 
 Administration (administrators only): user accounts are managed under User Management; an "active" user is an account that is switched on. The FlowDesk mobile app's usage is under Settings > Mobile App (Mobile Analytics). Website logins are not recorded, so "who used the website recently" can't be answered - say so.`;
 const SERVICE_CONTRACTS_GUIDE = `Service Contracts (telecom plans for individual customers and companies - Fibre, LTE, ADSL, Mobile Postpaid, Hybrid, Leased Lines, PABX) has its own tool, service_contracts, for counts, what's expiring in the next 30 days, and finding a specific contract by name/account/contract number - only for people with access.`;
+const IT_INVENTORY_GUIDE = `IT inventory (computers - laptops and desktops - held by IT: in stock, assigned to someone, in repair, disposed) is kept under IT Provisioning > Inventory, and the it_inventory tool reads it: counts by status and type, what is in stock right now, and finding a device by asset number, serial number, model or the person it is assigned to. The same tool returns where Computer Requests stand in provisioning (awaiting provisioning, in progress, ready for collection, completed). "Available" means IN_STOCK.`;
+const NO_IT_INVENTORY_GUIDE = `Computers in stock: use computer_stock for how many laptops/desktops IT has available right now (counts only - device details and who has which computer are for the IT provisioning team). When there are none, say so plainly and add that they can still submit a Computer Request under Custom Processes > Computer Request - IT will source one, so it may take longer. Never say FlowDesk has no inventory.`;
 const NO_FINANCE_GUIDE = `This person has no access to FlowDesk's finance pages, finance queues or finance reports. Their own advances, clearances, paybacks and refunds are fine to discuss. If they ask about finance reports, finance queues or other people's money figures, say only that those are for Finance staff and they can ask Finance or their manager - don't name, list or describe the reports.`;
 
-export type AssistantAccess = { finance: boolean; reports: boolean; admin: boolean; serviceContracts: boolean };
+export type AssistantAccess = { finance: boolean; reports: boolean; admin: boolean; serviceContracts: boolean; itInventory: boolean };
 // Lookups that need one of those accesses; every other lookup is for everyone.
 const RESTRICTED_TOOLS: Record<string, keyof AssistantAccess> = {
-  finance_queue: "finance", run_report: "reports", get_user_and_app_stats: "admin", process_usage: "admin", service_contracts: "serviceContracts"
+  finance_queue: "finance", run_report: "reports", get_user_and_app_stats: "admin", process_usage: "admin", service_contracts: "serviceContracts", it_inventory: "itInventory"
 };
 const toolAllowed = (name: string, a: AssistantAccess) => !RESTRICTED_TOOLS[name] || a[RESTRICTED_TOOLS[name]];
 
@@ -145,6 +147,7 @@ function accessGuide(a: AssistantAccess) {
   if (!a.finance && !a.reports) parts.push(NO_FINANCE_GUIDE);
   if (a.admin) parts.push(ADMIN_GUIDE);
   if (a.serviceContracts) parts.push(SERVICE_CONTRACTS_GUIDE);
+  parts.push(a.itInventory ? IT_INVENTORY_GUIDE : NO_IT_INVENTORY_GUIDE);
   return parts.join("\n\n");
 }
 
@@ -165,13 +168,14 @@ export async function assistantAccess(userId: string, role: string, token: strin
   };
   const feature = (key: string, roles: string[]) => hasFeatureAccess(userId, role, key, roles).catch(() => { unsure = true; return false; });
   const allowed = (d: any) => d?.allowed === true;
-  const [payments, deductions, refundable, treasury, salaries, serviceContracts, allAdvances, clearanceStatus] = await Promise.all([
+  const [payments, deductions, refundable, treasury, salaries, serviceContracts, itInventory, allAdvances, clearanceStatus] = await Promise.all([
     probe("/advances/payments/access", allowed),
     probe("/deductions/access", (d) => d?.allowed === true || d?.viewClearances === true),
     probe("/refundable/access", allowed),
     probe("/treasury/access", allowed),
     probe("/salaries/access", allowed),
     probe("/service-contracts/access", allowed),
+    probe("/it-provisioning/access", allowed),
     feature("report_advances", ["ADMIN"]),
     feature("clearance_status_report", CLEARANCE_STATUS_REPORT_DEFAULT_ROLES)
   ]);
@@ -179,7 +183,8 @@ export async function assistantAccess(userId: string, role: string, token: strin
     finance: payments || deductions || refundable || treasury || salaries,
     reports: treasury || allAdvances || clearanceStatus,
     admin: role === "ADMIN",
-    serviceContracts
+    serviceContracts,
+    itInventory
   };
   if (!unsure) accessCache.set(userId, { at: Date.now(), access });
   return access;
@@ -385,6 +390,28 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
     eager_input_streaming: true
   },
   {
+    name: "computer_stock",
+    description: "How many computers (laptops/desktops) IT has in stock right now, by type - counts only, for anyone. Use for 'are there laptops available', 'how many computers are in stock', 'if I request a computer will I get one soon'.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+    strict: true,
+    eager_input_streaming: true
+  },
+  {
+    name: "it_inventory",
+    description: "IT inventory of computers (laptops/desktops) under IT Provisioning - only for people with access to IT Provisioning; others get 'no access'. With no input: counts by status (IN_STOCK = available, ASSIGNED, IN_REPAIR, DISPOSED) and computer type, the devices in stock right now, warranties ending in the next 60 days, and where Computer Requests stand in provisioning. Pass query (asset number, serial number, manufacturer/model, hostname, location or the assigned person's name) to find devices; status and computer_type narrow the list. Use for 'how many computers are available', 'how many laptops are in stock', 'who has asset <n>', 'which devices are in repair'.",
+    input_schema: {
+      type: "object",
+      properties: {
+        query: str,
+        status: { type: "string", enum: ["IN_STOCK", "ASSIGNED", "IN_REPAIR", "DISPOSED"] },
+        computer_type: str
+      },
+      additionalProperties: false
+    },
+    strict: true,
+    eager_input_streaming: true
+  },
+  {
     name: "create_advance_draft",
     description: "Save a DRAFT travel advance for the signed-in person (never submitted). Only after the person has confirmed the details. travel_type_code from get_travel_types. For per-meal local travel each line has date, from and to (Lesotho districts) and meals_or_days = meals that day (1-3). For per-day travel each line has date, country, city and meals_or_days = number of days. Payment: EcoCash number, or bank name + account number + branch.",
     input_schema: {
@@ -422,7 +449,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
 // it caches (at most 16 variants).
 const toolsCache = new Map<string, Anthropic.Beta.BetaTool[]>();
 function toolsFor(a: AssistantAccess): Anthropic.Beta.BetaTool[] {
-  const key = [a.finance, a.reports, a.admin, a.serviceContracts].map(Number).join("");
+  const key = [a.finance, a.reports, a.admin, a.serviceContracts, a.itInventory].map(Number).join("");
   let tools = toolsCache.get(key);
   if (!tools) {
     tools = TOOLS.filter((t) => toolAllowed(t.name, a));
@@ -449,6 +476,8 @@ const TOOL_LABEL: Record<string, string> = {
   list_my_recent_actions: "Checking what you've actioned",
   finance_queue: "Checking the finance queue",
   service_contracts: "Looking up service contracts",
+  it_inventory: "Checking the IT inventory",
+  computer_stock: "Checking computers in stock",
   create_advance_draft: "Saving a draft advance",
   create_clearance_draft: "Starting a draft clearance"
 };
@@ -800,6 +829,7 @@ async function listMyRequests(token: string, proc: (typeof PROCESSES)[number], r
           status: x.status,
           created: day(x.created_at),
           waiting_with: waitingWith(x),
+          ...(x.it_provisioning ? { it_provisioning: x.it_provisioning.waiting_for_stock ? "Waiting for stock - IT has none of this computer type in stock; it stays in the queue" : (x.it_provisioning.status || null) } : {}),
           implementation_date: day(x.implementation_date),
           closed: day(x.closed_at)
         })))
@@ -915,6 +945,11 @@ const FINANCE_QUEUES = ["capture", "payments", "deductions", "refundable", "trea
 const FinanceQueueInput = z.object({ queue: z.enum(FINANCE_QUEUES), status: z.enum(["pending", "done", "all"]).optional() }).strict();
 
 // ── Service Contracts ────────────────────────────────────────────────────
+const ItInventoryInput = z.object({
+  query: z.string().optional(),
+  status: z.enum(["IN_STOCK", "ASSIGNED", "IN_REPAIR", "DISPOSED"]).optional(),
+  computer_type: z.string().optional()
+}).strict();
 const ServiceContractsInput = z.object({
   query: z.string().optional(),
   contract_type: z.enum(["individual", "company"]).optional()
@@ -1091,6 +1126,74 @@ async function serviceContractsTool(token: string, input: { query?: string; cont
   };
 }
 
+function compactDevice(d: any) {
+  return {
+    asset_number: d.asset_number,
+    status: d.status,
+    computer_type: d.computer_type || null,
+    make_model: [d.manufacturer, d.model].filter(Boolean).join(" ") || null,
+    serial_number: d.serial_number || null,
+    hostname: d.hostname || null,
+    operating_system: d.operating_system || null,
+    location: d.location || null,
+    assigned_to: d.assigned_user_name || null,
+    assigned_department: d.assigned_user_department || null,
+    warranty_expiry: day(d.warranty_expiry),
+    notes: clip(d.notes, 120)
+  };
+}
+
+async function itInventoryTool(token: string, input: z.infer<typeof ItInventoryInput>) {
+  const access = await api(token, "GET", "/it-provisioning/access");
+  if (access.status !== 200 || !access.data?.allowed) return { content: JSON.stringify({ error: "The person does not have access to IT Provisioning (where the IT inventory is kept) in FlowDesk." }), isError: true };
+  const r = await api(token, "GET", "/it-provisioning/devices");
+  if (r.status !== 200) return { content: JSON.stringify(apiError(r)), isError: true };
+  const all: any[] = r.data?.items || [];
+  const lc = (v: unknown) => String(v ?? "").toLowerCase();
+  const typeOk = (d: any) => !input.computer_type || lc(d.computer_type).includes(lc(input.computer_type).replace(/s$/, ""));
+  const statusOk = (d: any) => !input.status || d.status === input.status;
+
+  if (input.query?.trim()) {
+    const q = lc(input.query.trim());
+    const hits = all.filter((d) => statusOk(d) && typeOk(d) && [d.asset_number, d.serial_number, d.manufacturer, d.model, d.hostname, d.location, d.assigned_user_name, `${d.manufacturer || ""} ${d.model || ""}`].some((v) => lc(v).includes(q)));
+    return { content: JSON.stringify({ query: input.query, count: hits.length, devices: hits.slice(0, MAX_ITEMS).map(compactDevice) }) };
+  }
+
+  const scoped = all.filter(typeOk);
+  const byStatus: Record<string, number> = {};
+  const byTypeAndStatus: Record<string, Record<string, number>> = {};
+  for (const d of scoped) {
+    byStatus[d.status] = (byStatus[d.status] || 0) + 1;
+    const t = d.computer_type || "Unspecified";
+    (byTypeAndStatus[t] ||= {})[d.status] = (byTypeAndStatus[t][d.status] || 0) + 1;
+  }
+  const listed = scoped.filter((d) => d.status === (input.status || "IN_STOCK"));
+  const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+  const horizon = new Date(today); horizon.setUTCDate(horizon.getUTCDate() + 60);
+  const warrantySoon = scoped
+    .filter((d) => d.status !== "DISPOSED" && d.warranty_expiry)
+    .filter((d) => { const w = new Date(d.warranty_expiry); return w >= today && w <= horizon; })
+    .slice(0, 15).map(compactDevice);
+  const a = access.data || {};
+  return {
+    content: JSON.stringify({
+      total_devices: scoped.length,
+      available_in_stock: byStatus.IN_STOCK || 0,
+      by_status: byStatus,
+      by_computer_type: byTypeAndStatus,
+      [`${(input.status || "IN_STOCK").toLowerCase()}_devices`]: listed.slice(0, MAX_ITEMS).map(compactDevice),
+      warranty_ending_in_60_days: warrantySoon,
+      computer_requests_in_provisioning: {
+        awaiting_provisioning: a.awaitingProvisioning ?? null,
+        in_progress: a.inProgress ?? null,
+        ready_for_collection: a.readyForCollection ?? null,
+        completed: a.completed ?? null
+      },
+      note: "Counts come from IT Provisioning > Inventory. Only devices recorded there are counted - if IT hasn't entered its stock, say the inventory may be incomplete."
+    })
+  };
+}
+
 export async function runTool(name: string, rawInput: unknown, token: string, drafts: DraftNote[], onChart?: (c: Chart) => void, access?: AssistantAccess): Promise<{ content: string; isError?: boolean }> {
   const ok = (v: unknown) => ({ content: JSON.stringify(v) });
   const fail = (msg: string) => ({ content: JSON.stringify({ error: msg }), isError: true });
@@ -1243,6 +1346,21 @@ export async function runTool(name: string, rawInput: unknown, token: string, dr
       const p = ServiceContractsInput.safeParse(rawInput ?? {});
       if (!p.success) return fail("Invalid input.");
       return serviceContractsTool(token, p.data);
+    }
+    case "computer_stock": {
+      if (!NoInput.safeParse(rawInput ?? {}).success) return fail("This tool takes no input.");
+      const r = await api(token, "GET", "/it-provisioning/stock");
+      if (r.status !== 200) return { content: JSON.stringify(apiError(r)), isError: true };
+      return ok({
+        in_stock: r.data?.in_stock ?? 0,
+        by_type: r.data?.by_type ?? {},
+        note: "Computers IT has recorded as in stock in FlowDesk. None in stock: a Computer Request can still be submitted - IT will source a device, so it may take longer."
+      });
+    }
+    case "it_inventory": {
+      const p = ItInventoryInput.safeParse(rawInput ?? {});
+      if (!p.success) return fail("Invalid input.");
+      return itInventoryTool(token, p.data);
     }
     case "list_my_recent_actions": {
       if (!NoInput.safeParse(rawInput ?? {}).success) return fail("This tool takes no input.");

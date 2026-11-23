@@ -10,6 +10,22 @@ import { notifyItProvisioningOfficers, notifyItProvisioningRequester } from "../
 export const itProvisioningRouter = Router();
 itProvisioningRouter.use(requireAuth);
 
+// GET /stock - for everyone (before the IT-only gate below): how many
+// computers IT has in stock, by type, so a requester knows up front when
+// there are none. Counts only - no devices, serials or people.
+itProvisioningRouter.get("/stock", async (_req: AuthedRequest, res, next) => {
+  try {
+    const rows = await query<{ computer_type: string | null; n: number }>(
+      `SELECT computer_type, count(*)::int AS n FROM it_devices WHERE status = 'IN_STOCK' GROUP BY 1`
+    );
+    const byType: Record<string, number> = {};
+    for (const r of rows) byType[(r.computer_type || "OTHER").toUpperCase()] = r.n;
+    return res.json({ in_stock: rows.reduce((s, r) => s + r.n, 0), by_type: byType });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // Anyone the IT Manager put in the provisioning pool gets in automatically -
 // requests go to them, so they must be able to open them.
 async function canAccessItProvisioning(req: AuthedRequest) {

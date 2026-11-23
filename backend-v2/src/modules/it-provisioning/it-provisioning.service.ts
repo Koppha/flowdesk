@@ -115,17 +115,30 @@ export async function getTaskRequester(taskId: string) {
   ))[0] ?? null;
 }
 
+// "Waiting for stock": IT hasn't got a device for the request yet (none
+// linked, no source chosen), it isn't an upgrade (which reuses the person's
+// own machine), and there's no computer of the requested type in stock.
+// t = it_provisioning_tasks alias, s = custom_request_submissions alias.
+export function waitingForStockSql(t: string, s: string) {
+  return `(${t}.status IN ('AWAITING_PROVISIONING', 'IN_PROGRESS') AND ${t}.device_id IS NULL AND ${t}.device_source IS NULL
+    AND upper(coalesce(${s}.data->>'request_type', '')) <> 'UPGRADE'
+    AND NOT EXISTS (SELECT 1 FROM it_devices sd WHERE sd.status = 'IN_STOCK'
+                     AND upper(coalesce(sd.computer_type, '')) = upper(coalesce(${s}.data->>'computer_type', ''))))`;
+}
+
 // What the requester sees on their own Computer Request.
 export async function getProvisioningStatusForSubmission(submissionId: string) {
   return (await query<{
     id: string; status: string; assigned_to_name: string | null; asset_number: string | null;
     provisioned_at: string | null; ready_for_collection_at: string | null; handed_over_at: string | null;
-    collection_acknowledged_at: string | null; completed_at: string | null;
+    collection_acknowledged_at: string | null; completed_at: string | null; waiting_for_stock: boolean;
   }>(
     `SELECT t.id, t.status, ito.full_name AS assigned_to_name, d.asset_number,
             t.provisioned_at, t.ready_for_collection_at, t.handed_over_at,
-            t.collection_acknowledged_at, t.completed_at
+            t.collection_acknowledged_at, t.completed_at,
+            ${waitingForStockSql("t", "s")} AS waiting_for_stock
        FROM it_provisioning_tasks t
+       JOIN custom_request_submissions s ON s.id = t.submission_id
        LEFT JOIN users ito ON ito.id = t.assigned_to_id
        LEFT JOIN it_devices d ON d.id = t.device_id
       WHERE t.submission_id = $1`,

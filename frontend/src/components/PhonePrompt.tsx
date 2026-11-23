@@ -38,7 +38,12 @@ export default function PhonePrompt({ profile, onSaved }: { profile: { id?: stri
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
 
-  const showing = !!profile?.id && !hidden && !(profile?.phone && profile.phone.trim()) && !done;
+  // Right after sign-in the profile is the login response's cut-down user,
+  // which has no phone field at all - wait for the full profile (GET /me
+  // always includes phone, null when empty) instead of flashing the prompt
+  // at people who already have a number.
+  const phoneKnown = !!profile && "phone" in profile;
+  const showing = !!profile?.id && phoneKnown && !hidden && !(profile?.phone && profile.phone.trim()) && !done;
   // Counted once per login.
   useEffect(() => {
     if (!showing) return;
@@ -50,7 +55,7 @@ export default function PhonePrompt({ profile, onSaved }: { profile: { id?: stri
     report("SHOWN");
   }, [showing]);
 
-  if (!profile?.id || hidden || (profile.phone && profile.phone.trim() && !done)) return null;
+  if (!profile?.id || !phoneKnown || hidden || (profile.phone && profile.phone.trim() && !done)) return null;
 
   async function save() {
     const n = lesothoMobile(value);
