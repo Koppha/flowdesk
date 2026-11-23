@@ -1172,6 +1172,9 @@ export default function App() {
   const [clearanceReasonForOverspend, setClearanceReasonForOverspend] = useState("");
   const [clearanceExtraCostAmount, setClearanceExtraCostAmount] = useState("");
   const [clearanceExtraCostDescription, setClearanceExtraCostDescription] = useState("");
+  // Trip outside Lesotho: the advance's approved extra cost is cleared in full
+  // (no proof) - the extra cost can't go below it; the server enforces the same.
+  const [clearanceExtraCostFloor, setClearanceExtraCostFloor] = useState(0);
   // The same form, two processes: a CLEARANCE accounts for a paid advance; a
   // CLAIM (Nov 2026) is a trip already taken with no advance - the person
   // picks the travel type, amount paid is 0 and the whole amount is owed to them.
@@ -2025,6 +2028,19 @@ export default function App() {
         if (cancelled) return;
         const lines = detail.lines || [];
         setClearanceSourceLines(lines);
+        // The advance's approved extra cost: shown from the start on a new
+        // clearance, and fixed (cleared in full, no proof) for a trip
+        // outside Lesotho.
+        const advanceExtra = Number(detail.extra_cost_amount || 0);
+        const floor = detail.travel_location_mode === "COUNTRY_CITY" ? advanceExtra : 0;
+        setClearanceExtraCostFloor(floor);
+        if (advanceExtra > 0 && !editingClaimId) {
+          setClearanceExtraCostAmount(String(advanceExtra));
+          setClearanceExtraCostDescription(detail.extra_cost_description || "Extra cost approved on the advance");
+        } else if (!editingClaimId) {
+          setClearanceExtraCostAmount("");
+          setClearanceExtraCostDescription("");
+        }
         // Seed editable actual-expenditure rows from the advance's planned
         // lines (meals pre-filled, transport/other start at 0). When editing
         // an existing claim, populateClearanceForm overrides this with saved
@@ -3798,6 +3814,7 @@ export default function App() {
     setClearanceReasonForOverspend("");
     setClearanceExtraCostAmount("");
     setClearanceExtraCostDescription("");
+    setClearanceExtraCostFloor(0);
     setClearanceKind("CLEARANCE");
     setClaimTravelType("");
   }
@@ -3834,6 +3851,7 @@ export default function App() {
     setClearanceReasonForOverspend(detail.reason_for_overspend || "");
     setClearanceExtraCostAmount(Number(detail.extra_cost_amount || 0) > 0 ? String(detail.extra_cost_amount) : "");
     setClearanceExtraCostDescription(detail.extra_cost_description || "");
+    setClearanceExtraCostFloor(Number(detail.extra_cost_cleared_amount || 0));
   }
 
   function updateClearanceTrip(index: number, patch: Partial<ClearanceTripRow>) {
@@ -3918,12 +3936,24 @@ export default function App() {
 
     try {
       let claimId = editingClaimId;
+      let extraForSave = clearanceExtraCost;
+      let extraDescriptionForSave = clearanceExtraCostDescription.trim() || undefined;
       if (claimId) {
         await api.updateClaim(claimId, payload);
       } else {
         const created: any = await api.createClaim(payload);
         claimId = created.id;
         setEditingClaimId(claimId);
+        // A new clearance starts with the advance's approved extra cost
+        // (set by the server) - keep it unless the person typed their own.
+        const createdFloor = Number(created.extra_cost_cleared_amount || 0);
+        if (createdFloor > 0) setClearanceExtraCostFloor(createdFloor);
+        if (clearanceExtraCost < createdFloor || (clearanceExtraCost === 0 && Number(created.extra_cost_amount || 0) > 0)) {
+          extraForSave = Number(created.extra_cost_amount);
+          extraDescriptionForSave = created.extra_cost_description || extraDescriptionForSave;
+          setClearanceExtraCostAmount(String(created.extra_cost_amount));
+          setClearanceExtraCostDescription(created.extra_cost_description || "");
+        }
       }
 
       // Persist the employee's actual per-trip expenditure (overrides the
@@ -3944,8 +3974,8 @@ export default function App() {
           other_expenses: Number(row.other_expenses) || 0,
           purpose: row.purpose || undefined
         })),
-        extra_cost_amount: clearanceExtraCost,
-        extra_cost_description: clearanceExtraCostDescription.trim() || undefined
+        extra_cost_amount: extraForSave,
+        extra_cost_description: extraDescriptionForSave
       });
 
       if (submitAfterSave) {
@@ -9232,7 +9262,9 @@ export default function App() {
                       <div>
                         <div style={{ fontWeight: 600, color: "#2563eb" }}>Extra Cost</div>
                         <div style={{ marginTop: 4, fontSize: 13, color: "var(--muted)" }}>
-                          A one-off cost that isn't tied to a single day above — attach proof under Receipts too.
+                          {clearanceExtraCostFloor > 0
+                            ? `The ${clearanceExtraCostFloor.toFixed(2)} approved on the advance for this trip outside Lesotho is cleared in full - no proof needed. If you spent more, enter the higher total and attach proof for the difference.`
+                            : "A one-off cost that isn't tied to a single day above — attach proof under Receipts too."}
                         </div>
                       </div>
                     </div>
@@ -9241,10 +9273,11 @@ export default function App() {
                         <label>Amount</label>
                         <input
                           type="number"
-                          min={0}
                           step="0.01"
                           value={clearanceExtraCostAmount}
                           onChange={(e) => setClearanceExtraCostAmount(e.target.value)}
+                          onBlur={() => { if (clearanceExtraCost < clearanceExtraCostFloor) setClearanceExtraCostAmount(String(clearanceExtraCostFloor)); }}
+                          min={clearanceExtraCostFloor || 0}
                           placeholder="0.00"
                         />
                       </div>

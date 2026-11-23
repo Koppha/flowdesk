@@ -146,6 +146,26 @@ async function getLinkedAdvance(linkedAdvanceId: string, claimantId: string, exc
   };
 }
 
+// A trip outside Lesotho (CMA and further - any travel type whose lines are
+// country/city rather than district): the extra cost approved on the advance
+// counts as cleared in full, with no proof needed - the clearance's extra
+// cost can't go below it (more is fine, with proof, e.g. Uber on top of an
+// approved breakfast top-up). Local trips keep it fully editable. null = n/a.
+async function lockedAdvanceExtraCost(claimId: string): Promise<{ amount: number; description: string } | null> {
+  const row = (await query<{ extra_cost_amount: string | null; extra_cost_description: string | null; location_mode: string | null; kind: string | null }>(
+    `SELECT ar.extra_cost_amount, ar.extra_cost_description, tt.location_mode, c.kind
+       FROM clearance_claims c
+       JOIN advance_requests ar ON ar.id = c.linked_advance_id
+       LEFT JOIN travel_types tt ON tt.code = ar.type
+      WHERE c.id = $1`,
+    [claimId]
+  ))[0];
+  if (!row || row.kind === "CLAIM" || row.location_mode !== "COUNTRY_CITY") return null;
+  const amount = Number(row.extra_cost_amount || 0);
+  if (amount <= 0) return null;
+  return { amount, description: row.extra_cost_description?.trim() || "Extra cost approved on the advance" };
+}
+
 // Process > Claims switch: off = no new claims and no submitting drafts
 // (claims already in approval carry on).
 async function assertClaimsOn() {
@@ -464,7 +484,10 @@ claimsRouter.post("/", async (req: AuthedRequest, res, next) => {
       );
     }
 
-    return res.status(201).json({ id: rows[0].id });
+    // The extra cost carried over from the advance, so the form shows it and
+    // sends it back with the items instead of saving 0 over it (a new
+    // clearance once lost an approved M1,000 that way and showed it as owed).
+    return res.status(201).json({ id: rows[0].id, extra_cost_amount: extraCostAmount, extra_cost_description: extraCostDescription, extra_cost_cleared_amount: (await lockedAdvanceExtraCost(rows[0].id))?.amount ?? 0 });
   } catch (err) {
     return next(err);
   }
@@ -475,7 +498,9 @@ claimsRouter.get("/:id", async (req: AuthedRequest, res, next) => {
     const claim = (
       await query<any>(
         `SELECT c.*, ar.payment_method AS advance_payment_method, ar.payment_account AS advance_payment_account,
-                COALESCE(ar.type, c.travel_type) AS travel_type_code, tt.rate_kind AS travel_rate_kind
+                COALESCE(ar.type, c.travel_type) AS travel_type_code, tt.rate_kind AS travel_rate_kind,
+                CASE WHEN c.kind IS DISTINCT FROM 'CLAIM' AND tt.location_mode = 'COUNTRY_CITY'
+                     THEN COALESCE(ar.extra_cost_amount, 0) ELSE 0 END AS extra_cost_cleared_amount
            FROM clearance_claims c
            LEFT JOIN advance_requests ar ON ar.id = c.linked_advance_id
            LEFT JOIN travel_types tt ON tt.code = COALESCE(ar.type, c.travel_type)
@@ -787,6 +812,11 @@ claimsRouter.put("/:id/trips", async (req: AuthedRequest, res, next) => {
       })
       .safeParse(req.body);
     if (!parsed.success) throw badRequest("Invalid payload", parsed.error.flatten());
+    const lockedExtra = await lockedAdvanceExtraCost(req.params.id);
+    if (lockedExtra && parsed.data.extra_cost_amount < lockedExtra.amount) {
+      parsed.data.extra_cost_amount = lockedExtra.amount;
+      parsed.data.extra_cost_description = parsed.data.extra_cost_description?.trim() || lockedExtra.description;
+    }
     if (parsed.data.extra_cost_amount > 0 && !parsed.data.extra_cost_description?.trim()) {
       throw badRequest("A justification is required for an extra cost");
     }
