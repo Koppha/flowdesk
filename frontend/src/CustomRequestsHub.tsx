@@ -658,7 +658,11 @@ function computeTableSummary(cfg: TableFieldConfig | null | undefined, rows: Tab
 }
 
 export default function CustomRequestsHub({ profile, requestDirectory, onBack, deepLink, onDeepLinkConsumed, typeId }: CustomRequestsHubProps) {
-  const [tab, setTab] = useState<"NEW" | "MINE" | "APPROVED" | "ASSIGNED" | "SHARED">("NEW");
+  const [tab, setTab] = useState<"NEW" | "MINE" | "APPROVED" | "ASSIGNED" | "SHARED" | "ALL">("NEW");
+  const isAdmin = profile?.role === "ADMIN";
+  const [allRows, setAllRows] = useState<any[]>([]);
+  const [allLoading, setAllLoading] = useState(false);
+  const [allError, setAllError] = useState<string | null>(null);
   // Computer Request: how many computers IT has in stock, so the requester
   // knows up front when there are none (null = not loaded / couldn't check).
   const [computerStock, setComputerStock] = useState<{ in_stock: number; by_type: Record<string, number> } | null>(null);
@@ -745,6 +749,7 @@ export default function CustomRequestsHub({ profile, requestDirectory, onBack, d
   const minePaging = usePaging(mineShown, crText);
   const assignedPaging = usePaging<any>(assignedToMe, crText);
   const sharedPaging = usePaging<any>(shared, crText);
+  const allPaging = usePaging<any>(allRows, (s: any) => [crText(s), s.waiting_on_name].filter(Boolean).join(" "));
   const listSearch = (p: { q: string; setQ: (v: string) => void }, placeholder: string) => (
     <div style={{ display: "flex", marginBottom: 12 }}><SearchBox value={p.q} onChange={p.setQ} placeholder={placeholder} /></div>
   );
@@ -804,6 +809,14 @@ export default function CustomRequestsHub({ profile, requestDirectory, onBack, d
 
   useEffect(() => {
     if (tab === "ASSIGNED") loadAssignedToMe();
+    if (tab === "ALL" && selectedType) {
+      setAllLoading(true);
+      setAllError(null);
+      api.allCustomRequests(selectedType.code)
+        .then((rows: any) => setAllRows(Array.isArray(rows) ? rows : []))
+        .catch((e: any) => { setAllRows([]); setAllError(e?.message || "Could not load the requests"); })
+        .finally(() => setAllLoading(false));
+    }
     if (tab === "SHARED") {
       setSharedLoading(true);
       api.customRequestsSharedWithMe()
@@ -811,7 +824,8 @@ export default function CustomRequestsHub({ profile, requestDirectory, onBack, d
         .catch(() => setShared([]))
         .finally(() => setSharedLoading(false));
     }
-  }, [tab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, selectedType?.code]);
 
   // Choosing another process in the sidebar switches this page to it.
   useEffect(() => {
@@ -1651,10 +1665,66 @@ export default function CustomRequestsHub({ profile, requestDirectory, onBack, d
         <a href="#" className={`ep-tab ${tab === "SHARED" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("SHARED"); }}>
           <Share2 size={14} /> Shared with Me
         </a>
+        {isAdmin && (
+          <a href="#" className={`ep-tab ${tab === "ALL" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("ALL"); }}>
+            <ClipboardList size={14} /> All Requests
+          </a>
+        )}
       </div>
 
       {loading ? (
         <div className="ep-loading"><p>Loading form…</p></div>
+      ) : tab === "ALL" && isAdmin ? (
+        <div className="ep-panel">
+          <div className="ep-panel-head">
+            <div className="ep-panel-title">All {selectedType?.name || "Request"}s</div>
+            <div className="ep-panel-sub">Every submitted {selectedType?.name || "request"} in FlowDesk, newest first. Drafts stay with their writers until submitted.</div>
+          </div>
+          <div className="ep-panel-body">
+            {allLoading ? (
+              <div className="ep-loading"><p>Loading…</p></div>
+            ) : allError ? (
+              <div className="ep-empty"><p>{allError}</p></div>
+            ) : !allRows.length ? (
+              <div className="ep-empty"><p>No {selectedType?.name || "request"}s have been submitted yet.</p></div>
+            ) : (
+              <>
+              {listSearch(allPaging, "Search: title, requester, status, who it's waiting on…")}
+              <div style={LIST_FRAME}>
+                {allPaging.rows.map((s: any, idx: number) => (
+                  <div key={s.id} style={rowStyle(idx, false)}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0, flex: 1 }}>
+                        <IconTile tone="blue">{changeRequestIcon(s.data, s.request_type_code)}</IconTile>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: 15 }}>{s.data?.description_of_change || s.request_type_name}</div>
+                          <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 3 }}>
+                            By {s.requester_name || "—"} on {crDate(s.created_at)}
+                            {s.status === "IN_PROGRESS" && s.waiting_on_name ? ` · waiting on ${s.waiting_on_name} (step ${Number(s.current_step_order) + 1} of ${s.step_count})` : ""}
+                            {s.closed_at ? ` · closed ${crDate(s.closed_at)}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {isChangeRequestType && (
+                          <button className="ep-btn-outline" style={{ fontSize: 12, padding: "4px 10px" }} onClick={() => setWorkspaceId(s.id)}>
+                            Open
+                          </button>
+                        )}
+                        <button className="ep-btn-outline" style={{ fontSize: 12, padding: "4px 10px" }} onClick={() => void downloadCustomRequestPdf(s.id)}>
+                          <FileText size={13} /> PDF
+                        </button>
+                        {statusBadge(s.status)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <RowPager paging={allPaging} noun="requests" />
+              </>
+            )}
+          </div>
+        </div>
       ) : tab === "SHARED" ? (
         <div className="ep-panel">
           <div className="ep-panel-head">

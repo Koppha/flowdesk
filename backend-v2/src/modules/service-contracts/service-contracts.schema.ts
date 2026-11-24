@@ -1,5 +1,6 @@
 import { query } from "../../lib/db.js";
 import { ensureApiKeysSchema } from "../../lib/apiKeyAuth.js";
+import { badRequest } from "../../lib/errors.js";
 
 export async function ensureServiceContractsSchema() {
   await ensureApiKeysSchema();
@@ -115,6 +116,11 @@ export async function ensureServiceContractsSchema() {
   await query(`CREATE INDEX IF NOT EXISTS idx_company_service_contracts_expiry ON company_service_contracts(expiry_date)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_company_service_contracts_status ON company_service_contracts(status_code)`);
 
+  // Who captured the contract. They are its key account manager unless
+  // someone else is named (asked for 2026-11-24: "KAM are the creators").
+  await query(`ALTER TABLE individual_service_contracts ADD COLUMN IF NOT EXISTS created_by_id uuid REFERENCES users(id)`);
+  await query(`ALTER TABLE company_service_contracts ADD COLUMN IF NOT EXISTS created_by_id uuid REFERENCES users(id)`);
+
   // Dedup log for the expiry-digest reminder worker - one row per
   // (contract, threshold, day) it's actually sent for, so a restart of the
   // in-process worker (or it simply running more than once a day) never
@@ -187,6 +193,15 @@ export function computeExpiryDate(startDate: string, durationMonths: number): st
 }
 
 // Left null if omitted or unmatched, per the OpenAPI spec.
+// For staff capturing contracts in FlowDesk: a named KAM must be a FlowDesk
+// user (a typo would otherwise silently leave the contract with none).
+export async function requireKeyAccountManagerId(email: string | null | undefined): Promise<string | null> {
+  if (!email?.trim()) return null;
+  const id = await resolveKeyAccountManagerId(email.trim());
+  if (!id) throw badRequest(`No FlowDesk user has the email ${email.trim()}. Leave Key Account Manager blank to make it the person who captured the contract.`);
+  return id;
+}
+
 export async function resolveKeyAccountManagerId(email: string | null | undefined): Promise<string | null> {
   if (!email) return null;
   const rows = await query<{ id: string }>(`SELECT id FROM users WHERE lower(email)=lower($1) LIMIT 1`, [email]);
@@ -210,6 +225,8 @@ export function mapIndividualContract(row: any) {
     physicalAddressLine2: row.physical_address_line2,
     physicalAddressLine3: row.physical_address_line3,
     keyAccountManagerEmail: row.key_account_manager_email ?? null,
+    keyAccountManagerName: row.key_account_manager_name ?? null,
+    createdByName: row.created_by_name ?? null,
     serviceCategoryCode: row.service_category_code,
     servicePackageCode: row.service_package_code,
     servicePackageStartDate: row.service_package_start_date,
@@ -241,6 +258,8 @@ export function mapCompanyContract(row: any) {
     physicalAddressLine2: row.physical_address_line2,
     physicalAddressLine3: row.physical_address_line3,
     keyAccountManagerEmail: row.key_account_manager_email ?? null,
+    keyAccountManagerName: row.key_account_manager_name ?? null,
+    createdByName: row.created_by_name ?? null,
     serviceCategoryCode: row.service_category_code,
     servicePackageCode: row.service_package_code,
     servicePackageStartDate: row.service_package_start_date,
@@ -256,13 +275,15 @@ export function mapCompanyContract(row: any) {
 // Joins in the key account manager's email for API responses - the FK only
 // stores a user id, but the external API's contract shape speaks in emails.
 export const INDIVIDUAL_CONTRACT_SELECT = `
-  c.*, u.email AS key_account_manager_email
+  c.*, u.email AS key_account_manager_email, u.full_name AS key_account_manager_name, cb.full_name AS created_by_name
   FROM individual_service_contracts c
   LEFT JOIN users u ON u.id = c.key_account_manager_id
+  LEFT JOIN users cb ON cb.id = c.created_by_id
 `;
 
 export const COMPANY_CONTRACT_SELECT = `
-  c.*, u.email AS key_account_manager_email
+  c.*, u.email AS key_account_manager_email, u.full_name AS key_account_manager_name, cb.full_name AS created_by_name
   FROM company_service_contracts c
   LEFT JOIN users u ON u.id = c.key_account_manager_id
+  LEFT JOIN users cb ON cb.id = c.created_by_id
 `;

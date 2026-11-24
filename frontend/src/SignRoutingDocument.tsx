@@ -7,11 +7,13 @@ import pdfjsWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { api, getUserFromToken, downloadBlob } from "./api";
 import AiFillBox from "./components/AiFillBox";
 import PdfTextEditor from "./PdfTextEditor";
+import StaticPdfPage from "./shared/StaticPdfPage";
+import { readLayout } from "./shared/aiPdfFill";
 import { confirmAction } from "./alerts";
 import Swal from "sweetalert2";
 import { ApproverCombobox, type DirectoryUser } from "./shared/ApproverCombobox";
 import { Field, fieldStyle, labelStyle, SignatureCanvas } from "./SignDocument";
-import { Upload, FilePlus2, FolderOpen, ChevronLeft, ChevronRight, MousePointerClick, Share2, CheckCircle2, Users, Plus, Trash2, ArrowUp, ArrowDown, XCircle, Clock3, Ban, Download, ZoomIn, ZoomOut, Maximize2, Minimize2, PenLine, Type, SquareCheck, Undo2, Eye, Sparkles, X } from "lucide-react";
+import { Upload, FilePlus2, FolderOpen, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, MousePointerClick, Share2, CheckCircle2, Users, Plus, Trash2, ArrowUp, ArrowDown, XCircle, Clock3, Ban, Download, ZoomIn, ZoomOut, Maximize2, Minimize2, PenLine, Type, SquareCheck, Undo2, Eye, Sparkles, X } from "lucide-react";
 
 // Measures typed text the way it's stamped (Helvetica) so the on-page box
 // is exactly as wide as the text will be.
@@ -134,6 +136,17 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
   // same as the stamp (signatureStamp.ts works in points).
   const [pageScale, setPageScale] = useState(1);
   const [pdfBusy, setPdfBusy] = useState(false);
+  // Top-down viewer: every page is stacked; pageNum is the page being worked
+  // on (the interactive canvas), visiblePage the one scrolled into view.
+  const [visiblePage, setVisiblePage] = useState(1);
+  const [pdfVersion, setPdfVersion] = useState(0);
+  const activePageRef = useRef<HTMLDivElement>(null);
+  // AI: where this signer's mark belongs (signatures.placementAi.ts).
+  type Suggestion = { pageNumber: number; xPct: number; yPct: number; widthPct: number; labelText: string; why: string; confidence: number };
+  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
+  const [suggesting, setSuggesting] = useState(false);
+  const suggestForRef = useRef<string | null>(null);
+  const userMovedRef = useRef(false);
   const [zoom, setZoom] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -249,6 +262,7 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
       const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
       pdfDocRef.current = pdf;
       setNumPages(pdf.numPages);
+      setPdfVersion((v) => v + 1);
       await renderPage(pdf, Math.min(page, pdf.numPages));
     } finally {
       setPdfBusy(false);
@@ -288,12 +302,46 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
     setPageNum(page);
   }
 
-  async function goToPage(page: number) {
-    if (!pdfDocRef.current || page < 1 || page > numPages) return;
-    if (placeMode === "sign" && pendingClick) setParkedSign({ ...pendingClick, page: pageNum });
-    setPendingClick(null);
-    await renderPage(pdfDocRef.current, page);
-    if (placeMode === "sign" && parkedSign && parkedSign.page === page) { setPendingClick({ xPct: parkedSign.xPct, yPct: parkedSign.yPct }); setParkedSign(null); }
+  async function goToPage(page: number, opts: { scroll?: boolean } = {}) {
+    if (!pdfDocRef.current || page < 1 || page > (pdfDocRef.current?.numPages ?? numPages)) return;
+    if (page !== pageNum) {
+      if (placeMode === "sign" && pendingClick) setParkedSign({ ...pendingClick, page: pageNum });
+      setPendingClick(null);
+      setPageNum(page);
+      await renderPage(pdfDocRef.current, page);
+      if (placeMode === "sign" && parkedSign && parkedSign.page === page) { setPendingClick({ xPct: parkedSign.xPct, yPct: parkedSign.yPct }); setParkedSign(null); }
+    }
+    if (opts.scroll) scrollToPage(page);
+  }
+
+  // Scroll the viewer so a page (and optionally a spot on it) is in view.
+  function scrollToPage(page: number, yPct?: number) {
+    requestAnimationFrame(() => {
+      const container = containerRef.current;
+      const el = container?.querySelector<HTMLElement>(`[data-page="${page}"]`);
+      if (!container || !el) return;
+      const offset = el.offsetTop - container.offsetTop;
+      const target = yPct === undefined ? offset - 8 : offset + yPct * el.offsetHeight - container.clientHeight / 3;
+      container.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+    });
+  }
+
+  function onViewerScroll() {
+    const container = containerRef.current;
+    if (!container) return;
+    const mid = container.scrollTop + container.clientHeight / 3;
+    let best = 1;
+    container.querySelectorAll<HTMLElement>("[data-page]").forEach((el) => {
+      if (el.offsetTop - container.offsetTop <= mid) best = Number(el.dataset.page) || best;
+    });
+    if (best !== visiblePage) setVisiblePage(best);
+  }
+
+  // A click on a page that isn't the active one: make it active, then
+  // place there in one go.
+  async function pickOnPage(page: number, xPct: number, yPct: number) {
+    await goToPage(page);
+    if (canAct) applyClick({ xPct, yPct });
   }
 
   async function switchTool(next: "sign" | "text" | "tick") {
@@ -360,7 +408,13 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
       setPendingClick(null);
       setZoom(1);
       setPlaceMode("sign");
+      setPageNum(1);
+      setVisiblePage(1);
+      setSuggestion(null);
+      userMovedRef.current = false;
+      if (containerRef.current) containerRef.current.scrollTop = 0;
       await loadPdfIntoCanvas(blob, 1);
+      void suggestPlace(id, detail);
     } catch (e: any) {
       setDocError(e.message || "Couldn't open that document.");
       setDocId(null);
@@ -369,6 +423,44 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
       setOpening(false);
       setDocLoading(false);
     }
+  }
+
+  // Ask FlowDesk (AI) where this person signs, then put their mark there -
+  // unless they've already started placing it themselves.
+  async function suggestPlace(id: string, detail: DocDetail) {
+    if (!(detail.status === "OPEN" && detail.isMyTurn) || !pdfDocRef.current) return;
+    suggestForRef.current = id;
+    setSuggesting(true);
+    try {
+      const layout = await readLayout(pdfDocRef.current);
+      if (!layout.length) return;
+      const pages = [...new Map(layout.map((i) => [i.page, { page: i.page, aspect: i.pageW / i.pageH }])).values()];
+      const items = layout.filter((i) => !i.field).map((i) => ({
+        id: i.id, page: i.page, text: i.text.slice(0, 200),
+        x: (i.left / i.pageW) * 100, y: Math.max(0, ((i.baseline - i.height) / i.pageH) * 100),
+        w: (i.width / i.pageW) * 100, h: (i.height / i.pageH) * 100
+      })).map((i) => ({ ...i, x: Math.min(Math.max(i.x, 0), 100), w: Math.min(Math.max(i.w, 0), 100), h: Math.min(Math.max(i.h, 0), 100), y: Math.min(i.y, 100) }));
+      const r = await api.signSuggestPlacement(id, { items, pages });
+      if (suggestForRef.current !== id || !r.suggestion) return;
+      const sg = r.suggestion;
+      setSuggestion(sg);
+      if (userMovedRef.current) return; // they're already placing it - just keep the hint
+      setPlaceMode("sign");
+      setMarkWidthPct(Math.min(Math.max(sg.widthPct, 0.05), 0.35));
+      await goToPage(sg.pageNumber);
+      setPendingClick({ xPct: sg.xPct, yPct: sg.yPct });
+      scrollToPage(sg.pageNumber, sg.yPct);
+    } catch { /* no suggestion - signing works as before */ }
+    finally { if (suggestForRef.current === id) setSuggesting(false); }
+  }
+
+  async function useSuggestedBox() {
+    if (!suggestion) return;
+    setPlaceMode("sign");
+    setMarkWidthPct(Math.min(Math.max(suggestion.widthPct, 0.05), 0.35));
+    await goToPage(suggestion.pageNumber);
+    setPendingClick({ xPct: suggestion.xPct, yPct: suggestion.yPct });
+    scrollToPage(suggestion.pageNumber, suggestion.yPct);
   }
 
   async function refreshCurrentDocument() {
@@ -518,6 +610,11 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
     if (!canAct) return;
     const pt = pctFromClientPoint(e.clientX, e.clientY);
     if (!pt) return;
+    applyClick(pt);
+  }
+
+  function applyClick(pt: { xPct: number; yPct: number }) {
+    userMovedRef.current = true;
     if (placeMode === "tick" && canvasSize.width) {
       // Centred on the click - you click inside the box you want ticked.
       const w = tickSizePct, h = (tickSizePct * canvasSize.width) / canvasSize.height;
@@ -590,6 +687,17 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
     if (signMode === "draw" && !drawnDataUrl) { setPlaceError("Draw your signature."); return; }
     if (signMode === "upload" && !uploadedDataUrl) { setPlaceError("Upload a picture of your signature."); return; }
     if (onBehalfOf && !authorityUserId) { setPlaceError("Choose whose authority you're signing under."); return; }
+    if (suggestion && (pageNum !== suggestion.pageNumber || Math.hypot(pendingClick.xPct - suggestion.xPct, pendingClick.yPct - suggestion.yPct) > 0.1)) {
+      const choice = await Swal.fire({
+        icon: "question",
+        title: "Sign here?",
+        html: `FlowDesk found your signature box at <b>${suggestion.labelText.replace(/</g, "&lt;")}</b> on page ${suggestion.pageNumber}.<br>You're about to sign on page ${pageNum}, somewhere else.`,
+        showDenyButton: true, showCancelButton: true,
+        confirmButtonText: "Use my box", denyButtonText: "Sign where I put it", cancelButtonText: "Cancel"
+      });
+      if (choice.isConfirmed) { await useSuggestedBox(); return; }
+      if (!choice.isDenied) return;
+    }
 
     const consentStatement = `I, ${me?.fullName || "the signer"}, confirm this is my legal signature and I consent to sign this document electronically on ${new Date().toLocaleDateString("en-GB")}.`;
 
@@ -1036,9 +1144,9 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
                   </span>
                   {numPages > 1 && (
                     <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <button onClick={() => void goToPage(pageNum - 1)} disabled={pageNum <= 1} style={{ border: "1px solid var(--border)", borderRadius: 5, background: "var(--surface-soft)", cursor: "pointer", padding: 3 }}><ChevronLeft size={13} /></button>
-                      Page {pageNum} / {numPages}
-                      <button onClick={() => void goToPage(pageNum + 1)} disabled={pageNum >= numPages} style={{ border: "1px solid var(--border)", borderRadius: 5, background: "var(--surface-soft)", cursor: "pointer", padding: 3 }}><ChevronRight size={13} /></button>
+                      <button onClick={() => scrollToPage(Math.max(1, visiblePage - 1))} disabled={visiblePage <= 1} title="Previous page" style={{ border: "1px solid var(--border)", borderRadius: 5, background: "var(--surface-soft)", cursor: "pointer", padding: 3 }}><ChevronUp size={13} /></button>
+                      Page {visiblePage} / {numPages}
+                      <button onClick={() => scrollToPage(Math.min(numPages, visiblePage + 1))} disabled={visiblePage >= numPages} title="Next page" style={{ border: "1px solid var(--border)", borderRadius: 5, background: "var(--surface-soft)", cursor: "pointer", padding: 3 }}><ChevronDown size={13} /></button>
                     </span>
                   )}
                 </span>
@@ -1056,8 +1164,27 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
                   </div>
                 );
               })()}
-              <div ref={containerRef} style={{ position: "relative", border: "1px solid var(--border)", borderRadius: 8, overflow: "auto", maxHeight: isFullscreen ? "100vh" : "80vh", background: "#525659", display: "flex", justifyContent: "center", opacity: pdfBusy || docLoading ? 0.6 : 1 }}>
-                <div style={{ position: "relative" }}>
+              {(suggesting || suggestion) && doc?.isMyTurn && doc.status === "OPEN" && (
+                <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", marginBottom: 8, border: "1px solid #c7d2fe", borderRadius: 8, background: "#eef2ff", color: "#312e81", fontSize: 12.5, flexWrap: "wrap" }}>
+                  <Sparkles size={15} style={{ flexShrink: 0 }} />
+                  {suggesting && !suggestion ? (
+                    <span>Finding where you sign on this document…</span>
+                  ) : suggestion ? (
+                    <>
+                      <span style={{ flex: 1, minWidth: 200 }} title={suggestion.why}>
+                        Your signature is placed in your box: <strong>{suggestion.labelText}</strong>, page {suggestion.pageNumber}. Check it, then sign below, or click elsewhere on the document to move it.
+                      </span>
+                      <button type="button" onClick={() => void useSuggestedBox()} style={{ border: "1px solid #c7d2fe", borderRadius: 6, background: "#fff", color: "#3730a3", cursor: "pointer", padding: "4px 10px", fontSize: 12 }}>Show my box</button>
+                    </>
+                  ) : null}
+                </div>
+              )}
+              <div ref={containerRef} onScroll={onViewerScroll} style={{ position: "relative", border: "1px solid var(--border)", borderRadius: 8, overflow: "auto", maxHeight: isFullscreen ? "100vh" : "80vh", background: "#525659", display: "flex", flexDirection: "column", alignItems: "center", gap: 14, padding: "14px 0", opacity: pdfBusy || docLoading ? 0.6 : 1 }}>
+                {Array.from({ length: numPages }, (_, i) => i + 1).map((p) => p !== pageNum ? (
+                  <StaticPdfPage key={`${pdfVersion}-${p}`} pdf={pdfDocRef.current} page={p} width={canvasSize.width || 800}
+                    cursor={canAct ? "crosshair" : "default"} onPick={(pg, x, y) => void pickOnPage(pg, x, y)} />
+                ) : (
+                <div key="active" ref={activePageRef} data-page={p} style={{ position: "relative", boxShadow: "0 1px 4px rgba(0,0,0,.35)" }}>
                   <canvas ref={canvasRef} onClick={handleCanvasClick} style={{ cursor: canAct ? "crosshair" : "default", display: "block" }} />
                   {markBoxStyle && (() => {
                     // Same layout as the stamp (signatureStamp.ts): name strip 24%,
@@ -1128,6 +1255,7 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
                     );
                   })()}
                 </div>
+                ))}
               </div>
               {hasChain ? (
                 <div style={{ marginTop: 14 }}>
@@ -1263,7 +1391,7 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
                     <span style={{ fontSize: 12, fontWeight: 600 }}>{pendingClick ? "Signature placed — drag it on the page to adjust" : "Set up your signature, then place it on the page"}</span>
                   </div>
                   <Field label="Mark size">
-                    <input type="range" min={0.08} max={0.35} step={0.01} value={markWidthPct} onChange={(e) => setMarkWidthPct(Number(e.target.value))} />
+                    <input type="range" min={0.05} max={0.35} step={0.01} value={markWidthPct} onChange={(e) => setMarkWidthPct(Number(e.target.value))} />
                   </Field>
 
                   <div>

@@ -351,9 +351,10 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
     salary_advance_max_payback_months: number; loan_advance_max_payback_months: number;
     vendor_contracts_enabled: boolean; service_contracts_enabled: boolean;
     signature_enabled: boolean; maintenance_enabled: boolean; ai_assistant_enabled: boolean;
-    clearance_reminders_enabled: boolean; claims_enabled: boolean;
+    clearance_reminders_enabled: boolean; claims_enabled: boolean; chat_enabled: boolean;
   }>({
     claims_enabled: false,
+    chat_enabled: false,
     clearance_reminders_enabled: false,
     overtime_enabled: true, standby_enabled: true,
     salary_advance_enabled: true, loan_advance_enabled: true,
@@ -415,7 +416,7 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
           salary_advance_enabled: true, loan_advance_enabled: true,
           salary_advance_max_payback_months: 6, loan_advance_max_payback_months: 6,
           vendor_contracts_enabled: true, service_contracts_enabled: true,
-          signature_enabled: true, maintenance_enabled: false, ai_assistant_enabled: true, clearance_reminders_enabled: false, claims_enabled: false
+          signature_enabled: true, maintenance_enabled: false, ai_assistant_enabled: true, clearance_reminders_enabled: false, claims_enabled: false, chat_enabled: false
         }))
       ]);
       setRequestTypes(Array.isArray(data) ? data : []);
@@ -433,7 +434,8 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
         maintenance_enabled: flags?.maintenance_enabled === true,
         ai_assistant_enabled: flags?.ai_assistant_enabled !== false,
         clearance_reminders_enabled: (flags as any)?.clearance_reminders_enabled === true,
-        claims_enabled: (flags as any)?.claims_enabled === true
+        claims_enabled: (flags as any)?.claims_enabled === true,
+        chat_enabled: (flags as any)?.chat_enabled === true
       });
     } catch { /* ignore */ }
     finally { setLoading(false); }
@@ -441,7 +443,7 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
 
   useEffect(() => { void load(); }, [load]);
 
-  async function toggleModule(key: "overtime_enabled" | "standby_enabled" | "salary_advance_enabled" | "loan_advance_enabled" | "vendor_contracts_enabled" | "service_contracts_enabled" | "signature_enabled" | "maintenance_enabled" | "ai_assistant_enabled" | "clearance_reminders_enabled" | "claims_enabled") {
+  async function toggleModule(key: "overtime_enabled" | "standby_enabled" | "salary_advance_enabled" | "loan_advance_enabled" | "vendor_contracts_enabled" | "service_contracts_enabled" | "signature_enabled" | "maintenance_enabled" | "ai_assistant_enabled" | "clearance_reminders_enabled" | "claims_enabled" | "chat_enabled") {
     const next = !moduleFlags[key];
     setModuleFlags((f) => ({ ...f, [key]: next }));
     try {
@@ -700,6 +702,7 @@ export default function RequestTypes({ onNavigate, isAdmin }: { onNavigate?: (pa
             { icon: "📄", label: "Vendor Contracts", desc: "Track procurement agreements, payment schedules, and renewals.", page: "VENDOR_CONTRACTS", flagKey: "vendor_contracts_enabled" as const, maxMonthsKey: null },
             { icon: "📶", label: "Service Contracts", desc: "Track individual and company telecom service contracts and their renewals.", page: "SERVICE_CONTRACTS", flagKey: "service_contracts_enabled" as const, maxMonthsKey: null },
             { icon: "✍️", label: "Electronic Signature", desc: "Sign uploaded documents and verify signatures publicly by code.", page: "SIGNATURES", flagKey: "signature_enabled" as const, maxMonthsKey: null },
+            { icon: "💬", label: "Staff Chat", desc: "Colleagues message each other one-to-one or in groups, with files. Private to the people in each chat; admins can only export one conversation with a recorded reason.", page: "CHAT", flagKey: "chat_enabled" as const, maxMonthsKey: null },
             { icon: "🔧", label: "Maintenance Requests", desc: "Stores and offices log problems with photos; the Admin Office (Workflow Builder) assigns, tracks and verifies.", page: "MAINTENANCE", flagKey: "maintenance_enabled" as const, maxMonthsKey: null },
             // Same on/off as Settings > AI Assistant (which also picks the AI service).
             { icon: "⏰", label: "Clearance Reminders", desc: "Push and email to travellers: clear your advance - 3 days and 1 day before it's due, then weekly (3 times) while overdue. Working hours only.", page: "MY_CLEARANCES", flagKey: "clearance_reminders_enabled" as const, maxMonthsKey: null },

@@ -8,6 +8,7 @@ import { ensureAssistantSchema } from "../modules/ai/assistant.js";
 import { ensureVendorContractsSchema } from "../modules/vendor-contracts/vendor-contracts.routes.js";
 import { ensureEmployeeContractsSchema } from "../modules/employee-contracts/employee-contracts.routes.js";
 import { ensureServiceContractsSchema } from "../modules/service-contracts/service-contracts.schema.js";
+import { ensureChatSchema } from "../modules/chat/chat.routes.js";
 import { env } from "../config/env.js";
 import { ensureDepartmentGroups, ensureManagerTypesTable, ensureUserOrgColumns } from "../lib/departments.js";
 import { ensureTravelSchema } from "../lib/travel.js";
@@ -77,6 +78,7 @@ export async function bootstrapSystem() {
   await ensureEmployeeContractsSchema();
   await ensureAssistantSchema();
   await ensureServiceContractsSchema();
+  await ensureChatSchema();
   await ensureSalariesSchema();
   await ensureReportingViewsSchema();
   // Created at startup, not lazily on first use: the Inbox reads

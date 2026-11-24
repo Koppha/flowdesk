@@ -23,6 +23,7 @@ import { customRequestsRouter } from "./modules/custom-requests/custom-requests.
 import { changeCollabRouter } from "./modules/custom-requests/change-collab.routes.js";
 import { raidRouter } from "./modules/raid/raid.routes.js";
 import { maintenanceRouter } from "./modules/maintenance/maintenance.routes.js";
+import { chatRouter } from "./modules/chat/chat.routes.js";
 import { orgGapsRouter } from "./modules/admin/org-gaps.routes.js";
 import { brsRouter } from "./modules/brs/brs.routes.js";
 import { brsAdminRouter } from "./modules/brs/brs-admin.routes.js";
@@ -146,6 +147,7 @@ export function createApp() {
   app.use("/custom-requests", customRequestsRouter);
   app.use("/raid", raidRouter);
   app.use("/maintenance", maintenanceRouter);
+  app.use("/chat", chatRouter);
   app.use("/admin/org-gaps", orgGapsRouter);
   app.use("/brs", brsRouter);
   app.use("/brs-types", brsAdminRouter);

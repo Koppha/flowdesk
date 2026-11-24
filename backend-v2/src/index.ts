@@ -5,6 +5,7 @@ import { bootstrapSystem } from "./bootstrap/system.js";
 import { sendPendingChangeRequestFollowUps } from "./modules/custom-requests/custom-requests.routes.js";
 import { startVendorContractReminderWorker } from "./modules/vendor-contracts/vendor-contracts.routes.js";
 import { startServiceContractReminderWorker } from "./modules/service-contracts/service-contracts.routes.js";
+import { startChatUnreadEmailWorker } from "./modules/chat/chat.routes.js";
 import { startReportingLineSyncWorker } from "./lib/reportingLineSync.js";
 import { startEmployeeContractReminderWorker } from "./modules/employee-contracts/employee-contracts.routes.js";
 import { startSlaReminderWorker } from "./modules/sla/sla.service.js";
@@ -94,6 +95,7 @@ void runApprovalReassignmentSweep; // retained for the admin route / re-enabling
 
 startVendorContractReminderWorker();
 startServiceContractReminderWorker();
+startChatUnreadEmailWorker();
 startEmployeeContractReminderWorker();
 startReportingLineSyncWorker();
 startSlaReminderWorker();

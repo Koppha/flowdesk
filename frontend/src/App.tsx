@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import OrgGaps from "./OrgGaps";
 import Maintenance from "./Maintenance";
+import Chat from "./Chat";
 import { useStaffDirectory, refreshStaffDirectory } from "./useStaffDirectory";
 import { api, clearToken, getTheme, getToken, setTheme as saveTheme, setToken, getUserFromToken, getUiScale, saveUiScale, openBlobInNewTab } from "./api";
 import Inbox, { isAwaitingMyAction, isCaptureItem, isCapturePendingItem, isPaymentItem, needsAccommodationBooking } from "./Inbox";
@@ -123,6 +124,7 @@ import {
   MinusCircle,
   Monitor,
   Moon,
+  MessageCircle,
   PlusCircle,
   Network,
   Phone,
@@ -476,6 +478,7 @@ type ModuleFlags = {
   maintenance_enabled?: boolean;
   claims_enabled?: boolean;
   ai_assistant_enabled?: boolean;
+  chat_enabled?: boolean;
 };
 const MODULE_FLAGS_STORAGE_KEY = "flowdesk.moduleFlags";
 const DEFAULT_MODULE_FLAGS: ModuleFlags = { overtime_enabled: true, standby_enabled: true, signature_enabled: true, maintenance_enabled: false };
@@ -519,7 +522,7 @@ function isAuthOrTimeoutError(error: unknown) {
   );
 }
 
-type AppPage = "HOME" | "INBOX" | "CAPTURE" | "PAYMENTS" | "DEDUCTIONS" | "VIEW_CLEARANCES" | "SALARY_ADVANCES_REPORT" | "REFUNDABLE" | "ACCOMMODATION" | "PAYBACK_REVIEW" | "TREASURY_PROCESSING" | "REPORT_CLEARANCE_SUMMARY" | "REPORT_REFUNDS_DUE" | "REPORT_EMPLOYEE_PAYBACKS" | "REPORT_FULLY_CLEARED" | "REPORT_OUTSTANDING" | "REPORT_AGEING" | "REPORT_TREASURY_AUDIT" | "REPORT_DEPT_DIVISION" | "REPORT_OVERTIME" | "REPORT_STANDBY" | "IT_PROVISIONING" | "ADVANCE" | "CLEARANCE" | "MY_ADVANCES" | "MY_CLEARANCES" | "MY_CLAIMS" | "MY_CLEARANCE_STATUS" | "MY_TEAM" | "REPORTS" | "SLA_REPORTS" | "REPORT_ADVANCES" | "REPORT_APPROVAL" | "REPORT_PROCESS_PERFORMANCE" | "REPORT_WORKFLOW" | "REPORT_AUDIT" | "REPORT_RECONCILIATION" | "REPORT_TOUR_ENGAGEMENT" | "REPORT_CLEARANCE_STATUS" | "SETTINGS" | "OVERTIME" | "STANDBY" | "CALL_OUT" | "SALARIES_DASHBOARD" | "SALARY_REGISTERS" | "SALARIES_ATTENDANCE" | "SALARIES_READY_FOR_PAYMENT" | "SALARIES_HISTORY" | "EMPLOYEE_CONTRACTS" | "CHANGE_REQUEST" | "EXCO" | "MANAGERS" | "EMPLOYEES" | "LEADERSHIP" | "WORKFLOW_BUILDER" | "REPORTING_LINES" | "USER_MANAGEMENT" | "ROLES_PERMISSIONS" | "MANAGER_DELEGATIONS" | "EXTERNAL_PAYEES" | "TRAVEL_SETUP" | "REQUEST_TYPES" | "CEO_MANAGEMENT" | "ORG_STRUCTURE" | "TEAM_ROSTER" | "PDF_DESIGNER" | "DATA_CLEANUP" | "VENDOR_CONTRACTS" | "SERVICE_CONTRACTS" | "BRS" | "BRS_ADMIN" | "SIGNATURES" | "MOBILE_APP_CONFIG" | "AI_ASSISTANT_CONFIG" | "MENU_EDITOR" | "GET_THE_APP" | "ORG_GAPS" | "MAINTENANCE";
+type AppPage = "HOME" | "INBOX" | "CAPTURE" | "PAYMENTS" | "DEDUCTIONS" | "VIEW_CLEARANCES" | "SALARY_ADVANCES_REPORT" | "REFUNDABLE" | "ACCOMMODATION" | "PAYBACK_REVIEW" | "TREASURY_PROCESSING" | "REPORT_CLEARANCE_SUMMARY" | "REPORT_REFUNDS_DUE" | "REPORT_EMPLOYEE_PAYBACKS" | "REPORT_FULLY_CLEARED" | "REPORT_OUTSTANDING" | "REPORT_AGEING" | "REPORT_TREASURY_AUDIT" | "REPORT_DEPT_DIVISION" | "REPORT_OVERTIME" | "REPORT_STANDBY" | "IT_PROVISIONING" | "ADVANCE" | "CLEARANCE" | "MY_ADVANCES" | "MY_CLEARANCES" | "MY_CLAIMS" | "MY_CLEARANCE_STATUS" | "MY_TEAM" | "REPORTS" | "SLA_REPORTS" | "REPORT_ADVANCES" | "REPORT_APPROVAL" | "REPORT_PROCESS_PERFORMANCE" | "REPORT_WORKFLOW" | "REPORT_AUDIT" | "REPORT_RECONCILIATION" | "REPORT_TOUR_ENGAGEMENT" | "REPORT_CLEARANCE_STATUS" | "SETTINGS" | "OVERTIME" | "STANDBY" | "CALL_OUT" | "SALARIES_DASHBOARD" | "SALARY_REGISTERS" | "SALARIES_ATTENDANCE" | "SALARIES_READY_FOR_PAYMENT" | "SALARIES_HISTORY" | "EMPLOYEE_CONTRACTS" | "CHANGE_REQUEST" | "EXCO" | "MANAGERS" | "EMPLOYEES" | "LEADERSHIP" | "WORKFLOW_BUILDER" | "REPORTING_LINES" | "USER_MANAGEMENT" | "ROLES_PERMISSIONS" | "MANAGER_DELEGATIONS" | "EXTERNAL_PAYEES" | "TRAVEL_SETUP" | "REQUEST_TYPES" | "CEO_MANAGEMENT" | "ORG_STRUCTURE" | "TEAM_ROSTER" | "PDF_DESIGNER" | "DATA_CLEANUP" | "VENDOR_CONTRACTS" | "SERVICE_CONTRACTS" | "BRS" | "BRS_ADMIN" | "SIGNATURES" | "MOBILE_APP_CONFIG" | "AI_ASSISTANT_CONFIG" | "MENU_EDITOR" | "GET_THE_APP" | "ORG_GAPS" | "MAINTENANCE" | "CHAT";
 
 // Native <input type="month"> has no calendar UI in Firefox (just a plain text
 // box expecting "YYYY-MM"), so the clearance form uses explicit Month/Year
@@ -627,6 +630,8 @@ export default function App() {
   const [standbyModuleEnabled, setStandbyModuleEnabled] = useState(initialModuleFlags.standby_enabled !== false);
   const [signatureModuleEnabled, setSignatureModuleEnabled] = useState(initialModuleFlags.signature_enabled !== false);
   const [maintenanceModuleEnabled, setMaintenanceModuleEnabled] = useState(initialModuleFlags.maintenance_enabled === true);
+  const [chatModuleEnabled, setChatModuleEnabled] = useState(initialModuleFlags.chat_enabled === true);
+  const [chatUnread, setChatUnread] = useState(0);
   // Process > Claims: off until an admin switches it on.
   const [claimsModuleEnabled, setClaimsModuleEnabled] = useState(initialModuleFlags.claims_enabled === true);
   // AI Assistant on/off (Process > Built-in Processes, same as Settings > AI Assistant).
@@ -825,6 +830,7 @@ export default function App() {
   // pick it up immediately.
   const [page, setRawPage] = useState<AppPage>(() => (
     new URLSearchParams(window.location.search).get("signDoc") ? "SIGNATURES"
+      : new URLSearchParams(window.location.search).get("chat") ? "CHAT"
       : cameBackFromSharePoint ? "SETTINGS" : "HOME"
   ));
   // Set when the Inbox hands off an Overtime/Standby item to that module's
@@ -859,6 +865,7 @@ export default function App() {
     setStandbyModuleEnabled(f.standby_enabled !== false);
     setSignatureModuleEnabled(f.signature_enabled !== false);
     setMaintenanceModuleEnabled(f.maintenance_enabled === true);
+    setChatModuleEnabled(f.chat_enabled === true);
     setClaimsModuleEnabled(f.claims_enabled === true);
     setAiAssistantModuleEnabled(f.ai_assistant_enabled !== false);
     setSalaryAdvanceEnabled(f.salary_advance_enabled !== false);
@@ -1482,6 +1489,21 @@ export default function App() {
   const role = profile?.role || me?.role || "UNKNOWN";
   // Maintenance sits in Custom Processes. Admins keep it while it's switched
   // off under Process, to set up its lists first.
+  // Chat badge: unread messages, checked every 20 s while the tab is visible
+  // (the Chat page itself refreshes it faster while it's open).
+  useEffect(() => {
+    if (!chatModuleEnabled || !getToken()) { setChatUnread(0); return; }
+    if (page === "CHAT") return;
+    let stopped = false;
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      api.chatUnread().then((r) => { if (!stopped) setChatUnread(r.total || 0); }).catch(() => undefined);
+    };
+    tick();
+    const t = setInterval(tick, 20_000);
+    return () => { stopped = true; clearInterval(t); };
+  }, [chatModuleEnabled, page]);
+
   const showMaintenanceNav = maintenanceModuleEnabled || role === "ADMIN";
   const inCustomProcesses = page === "CHANGE_REQUEST" || page === "BRS" || page === "MAINTENANCE";
   const userName = displayUserLabel(profile?.full_name || me?.fullName || me?.username || "User", role);
@@ -1560,6 +1582,7 @@ export default function App() {
     { key: "REQUEST_TYPES", label: "Process", icon: ClipboardList, available: canAccessFeature("request_types") },
     { key: "SIGNATURES", label: "Sign a Document", icon: FileSignature, available: signatureModuleEnabled },
     { key: "MAINTENANCE", label: "Maintenance", icon: Wrench, available: maintenanceModuleEnabled },
+    { key: "CHAT", label: "Chat", icon: MessageCircle, available: chatModuleEnabled },
     { key: "USER_MANAGEMENT", label: "User Management", icon: Users, available: canAccessFeature("user_management") },
     { key: "ORG_STRUCTURE", label: "Org Structure", icon: Network, available: canAccessFeature("org_structure") },
     { key: "SETTINGS", label: "Settings", icon: SettingsIcon, available: true }
@@ -4181,6 +4204,7 @@ export default function App() {
     } satisfies MenuItemDef])),
     brs: { label: "BRS Studio", icon: FileText, visible: hasActiveBrsTypes, active: page === "BRS", onClick: go("BRS") },
     maintenance: { label: "Maintenance", icon: Wrench, visible: showMaintenanceNav, active: page === "MAINTENANCE", onClick: go("MAINTENANCE") },
+    chat: { label: "Chat", icon: MessageCircle, visible: chatModuleEnabled, active: page === "CHAT", onClick: go("CHAT"), badge: chatUnread },
     signatures: { label: "Sign a Document", icon: FileSignature, visible: signatureModuleEnabled, active: page === "SIGNATURES", onClick: go("SIGNATURES") },
     inbox: { label: "Approval Inbox", icon: Mail, visible: true, active: page === "INBOX", onClick: go("INBOX"), badge: inboxCount },
     capture: { label: "Capture Inbox", icon: Camera, visible: canAccessFeature("capture"), active: page === "CAPTURE", onClick: go("CAPTURE"), badge: captureCount },
@@ -5548,6 +5572,12 @@ export default function App() {
             <OrgGaps />
           ) : page === "MAINTENANCE" ? (
             <Maintenance onOpenProcess={() => setPage("REQUEST_TYPES")} />
+          ) : page === "CHAT" ? (
+            chatModuleEnabled ? (
+              <Chat me={{ userId: profile?.id || me?.userId || "", role, fullName: profile?.full_name || me?.fullName || "" }} onUnreadChange={setChatUnread} />
+            ) : (
+              <div className="ep-panel"><div className="ep-panel-body"><p>Chat is switched off. An administrator can switch it on under Process.</p></div></div>
+            )
           ) : page === "TEAM_ROSTER" ? (
             <TeamRoster />
           ) : page === "REQUEST_TYPES" ? (

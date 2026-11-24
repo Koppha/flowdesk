@@ -28,6 +28,8 @@ export const SYSTEM_SETTING_KEYS = {
   serviceContractsModuleEnabled: "service_contracts_module_enabled",
   signatureModuleEnabled: "signature_module_enabled",
   maintenanceModuleEnabled: "maintenance_module_enabled",
+  // Staff Chat (modules/chat). A new process: off until an admin switches it on.
+  chatModuleEnabled: "chat_module_enabled",
   // Claims (a trip already taken with no advance, Advances > Claims). A new
   // process: off until an admin switches it on under Process.
   claimsModuleEnabled: "claims_module_enabled",

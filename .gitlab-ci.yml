@@ -94,4 +94,26 @@ deploy_prod2:
   <<: *deploy_template
   variables:
     PROD_HOST: $PROD2_HOST
+
+# dt-flowdesk-app (10.1.10.57), third PROD node from 2026-11-24. Has its own
+# deploy key: set CI/CD variables PROD3_HOST and PROD3_SSH_PRIVATE_KEY.
+# Until both exist this job doesn't run, so it is safe to have in main.
+# (Project CI/CD variables beat job variables, so the key is read here
+# directly instead of overriding SSH_PRIVATE_KEY.)
+deploy_prod3:
+  <<: *deploy_template
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && $PROD3_HOST && $PROD3_SSH_PRIVATE_KEY'
+  variables:
+    PROD_HOST: $PROD3_HOST
+  before_script:
+    - which ssh-agent || yum install -y openssh-clients
+    - eval $(ssh-agent -s)
+    - echo "$PROD3_SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - ssh-keyscan -H "$PROD_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+  script:
+    - scp release/backend.tar.gz release/frontend.tar.gz release/mobile-web.tar.gz deploy/remote-deploy.sh "developer@$PROD_HOST:/tmp/"
+    - ssh "developer@$PROD_HOST" "chmod +x /tmp/remote-deploy.sh && /tmp/remote-deploy.sh $CI_COMMIT_SHA"
 # Pipeline fix - Thu Aug  6 02:45:42 PM SAST 2026

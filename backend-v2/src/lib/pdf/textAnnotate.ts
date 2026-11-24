@@ -1,5 +1,14 @@
 import { LineCapStyle, PDFDocument, StandardFonts, rgb } from "pdf-lib";
 
+// Save without object streams (pdf-lib's default packs objects into them).
+// An uploaded PDF whose objects carry a non-zero generation number - e.g. its
+// Root is "1 1 R" after another editor's incremental save - comes out of an
+// object stream unreachable (packed objects are generation 0 by definition),
+// and pdf.js, which every browser uses, then shows one blank page. MuPDF
+// repairs it silently, so it looks fine elsewhere. Found 2026-11-24
+// ("Server Request Form Flowdesk-app" blank for its signer).
+const SAVE_OPTIONS = { useObjectStreams: false } as const;
+
 // A small, standalone "add text to an existing PDF" utility - deliberately
 // separate from signatureStamp.ts (which is about signing, with all the
 // consent/audit baggage that implies). This is nothing more than: place
@@ -42,7 +51,7 @@ export async function stampTextAnnotations(originalPdf: Buffer, annotations: Tex
     });
   }
 
-  const outBytes = await pdfDoc.save();
+  const outBytes = await pdfDoc.save(SAVE_OPTIONS);
   return Buffer.from(outBytes);
 }
 
@@ -77,5 +86,5 @@ export async function stampTickMarks(originalPdf: Buffer, marks: TickMarkInput[]
       : [[at(0.2, 0.2), at(0.8, 0.8)], [at(0.8, 0.2), at(0.2, 0.8)]];
     for (const [start, end] of segments) page.drawLine({ start, end, ...style });
   }
-  return Buffer.from(await pdfDoc.save());
+  return Buffer.from(await pdfDoc.save(SAVE_OPTIONS));
 }

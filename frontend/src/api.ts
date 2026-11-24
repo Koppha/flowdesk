@@ -108,6 +108,30 @@ async function fetchBlob(path: string) {
   return res.blob();
 }
 
+export type ChatMember = { id: string; full_name: string | null; email: string | null; title: string | null; role: string };
+export type ChatConversation = {
+  id: string; kind: "DIRECT" | "GROUP"; title: string | null; created_at: string; last_message_at: string; muted: boolean; my_role: string;
+  members: ChatMember[]; unread: number;
+  last_message: { body: string; deleted: boolean; kind: string; sender_id: string | null; sender_name: string | null; created_at: string; files: number } | null;
+};
+export type ChatFile = { id: string; name: string; mime: string | null; size: number };
+export type ChatMessage = { id: string; sender_id: string | null; sender_name: string | null; kind: "TEXT" | "SYSTEM"; body: string; created_at: string; deleted: boolean; files: ChatFile[] };
+
+// POST a JSON body and get a file back (e.g. the Chat transcript export).
+async function postJsonForBlob(path: string, body: unknown) {
+  const token = getToken();
+  const headers: any = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${API}${path}`, { method: "POST", headers, body: JSON.stringify(body), cache: "no-store" });
+  if (!res.ok) {
+    const json = await res.json().catch(() => ({}));
+    const error = new Error(formatApiError(json, res.statusText));
+    (error as any).status = res.status;
+    throw error;
+  }
+  return res.blob();
+}
+
 // Like fetchBlob, but POSTs a body (FormData) instead of a plain GET - for
 // endpoints that transform an upload and hand back a file in one round
 // trip (e.g. the PDF text annotator) rather than returning JSON.
@@ -206,6 +230,34 @@ export const api = {
     req(`/distributions/${docType}/${docId}`, { method: "POST", body: JSON.stringify(data) }),
   brsSharedWithMe: () => req("/brs/shared-with-me"),
   customRequestsSharedWithMe: () => req("/custom-requests/shared-with-me"),
+  // ── Staff Chat (backend modules/chat) ──
+  chatConversations: () => req("/chat/conversations") as Promise<ChatConversation[]>,
+  chatUnread: () => req("/chat/unread") as Promise<{ total: number }>,
+  chatOpenDirect: (userId: string) => req("/chat/direct", { method: "POST", body: JSON.stringify({ userId }) }) as Promise<ChatConversation>,
+  chatCreateGroup: (title: string, memberIds: string[]) => req("/chat/groups", { method: "POST", body: JSON.stringify({ title, memberIds }) }) as Promise<ChatConversation>,
+  chatRename: (id: string, title: string) => req(`/chat/conversations/${id}`, { method: "PUT", body: JSON.stringify({ title }) }),
+  chatAddMembers: (id: string, userIds: string[]) => req(`/chat/conversations/${id}/members`, { method: "POST", body: JSON.stringify({ userIds }) }) as Promise<ChatConversation>,
+  chatRemoveMember: (id: string, userId: string) => req(`/chat/conversations/${id}/members/${userId}`, { method: "DELETE" }),
+  chatMute: (id: string, muted: boolean) => req(`/chat/conversations/${id}/mute`, { method: "PUT", body: JSON.stringify({ muted }) }),
+  chatMessages: (id: string, opts: { after?: string; before?: string; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.after) q.set("after", opts.after);
+    if (opts.before) q.set("before", opts.before);
+    if (opts.limit) q.set("limit", String(opts.limit));
+    return req(`/chat/conversations/${id}/messages${q.toString() ? `?${q}` : ""}`) as Promise<{ messages: ChatMessage[]; reads: { user_id: string; last_read_at: string }[] }>;
+  },
+  chatSend: (id: string, body: string, files: File[]) => {
+    const form = new FormData();
+    form.append("body", body);
+    for (const f of files) form.append("files", f);
+    return req(`/chat/conversations/${id}/messages`, { method: "POST", body: form }) as Promise<ChatMessage>;
+  },
+  chatMarkRead: (id: string) => req(`/chat/conversations/${id}/read`, { method: "POST" }),
+  chatDeleteMessage: (messageId: string) => req(`/chat/messages/${messageId}`, { method: "DELETE" }),
+  chatAttachmentBlob: (attachmentId: string) => fetchBlob(`/chat/attachments/${attachmentId}`),
+  chatAdminConversations: (userId: string) => req(`/chat/admin/conversations?userId=${encodeURIComponent(userId)}`) as Promise<any[]>,
+  chatAdminExport: (id: string, reason: string) => postJsonForBlob(`/chat/admin/conversations/${id}/export`, { reason }),
+  allCustomRequests: (typeCode: string) => req(`/custom-requests/all?type=${encodeURIComponent(typeCode)}`),
   groups: () => req("/auth/groups"),
   requestDirectory: (scope?: "company") => req(`/auth/request-directory${scope ? `?scope=${scope}` : ""}`),
   companyDirectory: () => req("/auth/request-directory?scope=company"),
@@ -1046,6 +1098,9 @@ export const api = {
   deleteSignableDocument: (id: string, reason: string) => req(`/signatures/documents/${id}`, { method: "DELETE", body: JSON.stringify({ reason }) }),
   finishSignableDocument: (id: string) => req(`/signatures/documents/${id}/finish`, { method: "POST", body: JSON.stringify({}) }),
   signableDocumentFileBlob: (id: string) => fetchBlob(`/signatures/documents/${id}/file`),
+  // Where the signer's mark belongs (AI reads the page's words + who they are).
+  signSuggestPlacement: (id: string, body: { items: { id: string; page: number; text: string; x: number; y: number; w: number; h: number }[]; pages: { page: number; aspect: number }[] }) =>
+    req(`/signatures/documents/${id}/suggest-placement`, { method: "POST", body: JSON.stringify(body) }) as Promise<{ suggestion: { pageNumber: number; xPct: number; yPct: number; widthPct: number; labelText: string; why: string; confidence: number } | null }>,
   signPlacement: (id: string, data: {
     consentStatement: string; pageNumber: number; xPct: number; yPct: number; widthPct: number;
     typedSignatureText?: string | null; signatureImageDataUrl?: string | null;

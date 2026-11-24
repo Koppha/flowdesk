@@ -127,7 +127,7 @@ const MODULE_FLAG_KEYS = [
   SYSTEM_SETTING_KEYS.salaryAdvanceMaxPaybackMonths, SYSTEM_SETTING_KEYS.loanAdvanceMaxPaybackMonths,
   SYSTEM_SETTING_KEYS.vendorContractsModuleEnabled, SYSTEM_SETTING_KEYS.serviceContractsModuleEnabled,
   SYSTEM_SETTING_KEYS.signatureModuleEnabled, SYSTEM_SETTING_KEYS.maintenanceModuleEnabled, SYSTEM_SETTING_KEYS.claimsModuleEnabled,
-  SYSTEM_SETTING_KEYS.clearanceRemindersEnabled
+  SYSTEM_SETTING_KEYS.clearanceRemindersEnabled, SYSTEM_SETTING_KEYS.chatModuleEnabled
 ];
 const MODULE_FLAGS_FRESH_MS = 10_000;
 let moduleFlagsCache: { at: number; flags: Record<string, boolean | number> } | null = null;
@@ -152,6 +152,8 @@ async function readModuleFlags() {
     maintenance_enabled: readBooleanSetting(values, SYSTEM_SETTING_KEYS.maintenanceModuleEnabled, false),
     // A new process: off until an admin switches it on.
     claims_enabled: readBooleanSetting(values, SYSTEM_SETTING_KEYS.claimsModuleEnabled, false),
+    // A new process: off until an admin switches it on.
+    chat_enabled: readBooleanSetting(values, SYSTEM_SETTING_KEYS.chatModuleEnabled, false),
     ai_assistant_enabled
   };
 }
@@ -189,7 +191,8 @@ requestTypesRouter.put("/module-flags", requireRole(["ADMIN"]), async (req: Auth
       maintenance_enabled: z.boolean().optional(),
       claims_enabled: z.boolean().optional(),
       ai_assistant_enabled: z.boolean().optional(),
-      clearance_reminders_enabled: z.boolean().optional()
+      clearance_reminders_enabled: z.boolean().optional(),
+      chat_enabled: z.boolean().optional()
     }).safeParse(req.body);
     if (!parsed.success) throw badRequest("Invalid payload", parsed.error.flatten());
     if (parsed.data.overtime_enabled !== undefined) {
@@ -225,6 +228,10 @@ requestTypesRouter.put("/module-flags", requireRole(["ADMIN"]), async (req: Auth
     }
     if (parsed.data.maintenance_enabled !== undefined) {
       await setBooleanSystemSetting(SYSTEM_SETTING_KEYS.maintenanceModuleEnabled, parsed.data.maintenance_enabled);
+    }
+    if (parsed.data.chat_enabled !== undefined) {
+      await setBooleanSystemSetting(SYSTEM_SETTING_KEYS.chatModuleEnabled, parsed.data.chat_enabled);
+      logger.info("chat_module_switched", { by: req.user!.userId, enabled: parsed.data.chat_enabled });
     }
     if (parsed.data.claims_enabled !== undefined) {
       await setBooleanSystemSetting(SYSTEM_SETTING_KEYS.claimsModuleEnabled, parsed.data.claims_enabled);

@@ -19,7 +19,7 @@ type IndividualContract = {
   id: string; contractNumber: string; firstName: string; surname: string; titleCode: string | null;
   idNumber: string; birthDate: string | null; email: string | null; msisdn: string; alternativeNumber: string | null;
   accountNumber: string; physicalAddressLine1: string | null; physicalAddressLine2: string | null; physicalAddressLine3: string | null;
-  keyAccountManagerEmail: string | null; serviceCategoryCode: string; servicePackageCode: string;
+  keyAccountManagerEmail: string | null; keyAccountManagerName?: string | null; createdByName?: string | null; serviceCategoryCode: string; servicePackageCode: string;
   servicePackageStartDate: string; contractDurationMonths: number; statusCode: string; expiryDate: string;
   isActive: boolean; createdAt: string; updatedAt: string;
 };
@@ -28,7 +28,7 @@ type CompanyContract = {
   contactEmail: string | null; contactNumber: string | null; contractUserName: string | null; contractUserEmail: string | null;
   contractUserBirthDate: string | null; msisdn: string | null; alternativeNumber: string | null; accountNumber: string;
   physicalAddressLine1: string | null; physicalAddressLine2: string | null; physicalAddressLine3: string | null;
-  keyAccountManagerEmail: string | null; serviceCategoryCode: string; servicePackageCode: string;
+  keyAccountManagerEmail: string | null; keyAccountManagerName?: string | null; createdByName?: string | null; serviceCategoryCode: string; servicePackageCode: string;
   servicePackageStartDate: string; contractDurationMonths: number; statusCode: string; expiryDate: string;
   isActive: boolean; createdAt: string; updatedAt: string;
 };
@@ -729,7 +729,7 @@ export default function ServiceContracts() {
             <div className="form-grid-3">
               <label>MSISDN *<input value={f.msisdn} onChange={(e) => set({ msisdn: e.target.value })} /></label>
               <label>Alternative Number<input value={f.alternativeNumber} onChange={(e) => set({ alternativeNumber: e.target.value })} /></label>
-              <label>Key Account Manager Email<input type="email" value={f.keyAccountManagerEmail} onChange={(e) => set({ keyAccountManagerEmail: e.target.value })} /></label>
+              <label>Key Account Manager Email<input type="email" value={f.keyAccountManagerEmail} placeholder="Blank = whoever captured the contract" onChange={(e) => set({ keyAccountManagerEmail: e.target.value })} /></label>
               <label>Address Line 1<input value={f.physicalAddressLine1} onChange={(e) => set({ physicalAddressLine1: e.target.value })} /></label>
               <label>Address Line 2<input value={f.physicalAddressLine2} onChange={(e) => set({ physicalAddressLine2: e.target.value })} /></label>
               <label>Address Line 3<input value={f.physicalAddressLine3} onChange={(e) => set({ physicalAddressLine3: e.target.value })} /></label>
@@ -805,7 +805,7 @@ export default function ServiceContracts() {
           <div className="form-grid-3">
             <label>MSISDN<input value={f.msisdn} onChange={(e) => set({ msisdn: e.target.value })} /></label>
             <label>Alternative Number<input value={f.alternativeNumber} onChange={(e) => set({ alternativeNumber: e.target.value })} /></label>
-            <label>Key Account Manager Email<input type="email" value={f.keyAccountManagerEmail} onChange={(e) => set({ keyAccountManagerEmail: e.target.value })} /></label>
+            <label>Key Account Manager Email<input type="email" value={f.keyAccountManagerEmail} placeholder="Blank = whoever captured the contract" onChange={(e) => set({ keyAccountManagerEmail: e.target.value })} /></label>
             <label>Address Line 1<input value={f.physicalAddressLine1} onChange={(e) => set({ physicalAddressLine1: e.target.value })} /></label>
             <label>Address Line 2<input value={f.physicalAddressLine2} onChange={(e) => set({ physicalAddressLine2: e.target.value })} /></label>
             <label>Address Line 3<input value={f.physicalAddressLine3} onChange={(e) => set({ physicalAddressLine3: e.target.value })} /></label>
@@ -938,7 +938,8 @@ export default function ServiceContracts() {
                 </>}
                 <ReviewField icon={Phone} label="MSISDN" value={detail.msisdn || "—"} />
                 <ReviewField icon={Phone} label="Alternative Number" value={detail.alternativeNumber || "—"} />
-                <ReviewField icon={ShieldCheck} label="Key Account Manager" value={detail.keyAccountManagerEmail || "—"} />
+                <ReviewField icon={ShieldCheck} label="Key Account Manager" value={detail.keyAccountManagerName ? `${detail.keyAccountManagerName}${detail.keyAccountManagerEmail ? ` (${detail.keyAccountManagerEmail})` : ""}` : detail.keyAccountManagerEmail || "—"} />
+                <ReviewField icon={ShieldCheck} label="Captured By" value={detail.createdByName || "Before FlowDesk"} />
                 <ReviewField icon={MapPin} label="Physical Address" value={[detail.physicalAddressLine1, detail.physicalAddressLine2, detail.physicalAddressLine3].filter(Boolean).join(", ") || "—"} />
               </div>
             </div>

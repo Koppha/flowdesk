@@ -56,6 +56,7 @@ export const DEFAULT_LAYOUT: MenuLayout = {
     group("custom", "Custom Processes", "GitBranch", ["brs", "maintenance"]),
     item("signatures"),
     item("inbox"),
+    item("chat"),
     group("finance", "Finance", "Wallet", ["capture", "payments", "deductions", "view_clearances", "salary_advances", "refundable", "finance_reports"]),
     item("it_provisioning"),
     group("contracts", "Contracts", "FileText", ["vendor_contracts", "service_contracts", "employee_contracts"]),

@@ -1,6 +1,15 @@
 import { PDFDocument, StandardFonts, rgb, PDFString, type PDFPage } from "pdf-lib";
 import crypto from "crypto";
 
+// Save without object streams (pdf-lib's default packs objects into them).
+// An uploaded PDF whose objects carry a non-zero generation number - e.g. its
+// Root is "1 1 R" after another editor's incremental save - comes out of an
+// object stream unreachable (packed objects are generation 0 by definition),
+// and pdf.js, which every browser uses, then shows one blank page. MuPDF
+// repairs it silently, so it looks fine elsewhere. Found 2026-11-24
+// ("Server Request Form Flowdesk-app" blank for its signer).
+const SAVE_OPTIONS = { useObjectStreams: false } as const;
+
 // pdf-lib has no high-level "make this text clickable" helper (unlike
 // pdfkit) - a real hyperlink is a Link annotation, built by hand via the
 // low-level object API and attached to the page's /Annots. Used instead of
@@ -118,7 +127,7 @@ export async function stampSignature(originalPdf: Buffer, input: SignatureStampI
   page.drawText(verifyLabel, { x: verifyLabelX, y: verifyLabelY, size: 8, font: bold, color: rgb(0.07, 0.09, 0.13) });
   addLinkAnnotation(page, [verifyLabelX - 2, verifyLabelY - 2, verifyLabelX + verifyLabelWidth + 2, verifyLabelY + 10], input.verificationUrl);
 
-  const outBytes = await pdfDoc.save();
+  const outBytes = await pdfDoc.save(SAVE_OPTIONS);
   const buffer = Buffer.from(outBytes);
   const contentHash = crypto.createHash("sha256").update(buffer).digest("hex");
   return { buffer, contentHash };
@@ -149,7 +158,7 @@ export async function stampDocumentFooter(originalPdf: Buffer, input: { verifica
   page.drawText(label, { x: labelX, y: labelY, size: 8, font: bold, color: rgb(0.07, 0.09, 0.13) });
   addLinkAnnotation(page, [labelX - 2, labelY - 2, labelX + labelWidth + 2, labelY + 10], input.verificationUrl);
 
-  const outBytes = await pdfDoc.save();
+  const outBytes = await pdfDoc.save(SAVE_OPTIONS);
   const buffer = Buffer.from(outBytes);
   return { buffer, contentHash: crypto.createHash("sha256").update(buffer).digest("hex") };
 }
@@ -228,7 +237,7 @@ export async function stampSignatureMarkAtPosition(originalPdf: Buffer, input: S
   const dateSize = Math.min(dateStripHeight * 0.85, 7.5);
   page.drawText(dateLabel, { x: boxX, y: boxBottomY + dateStripHeight * 0.2, size: dateSize, font: regular, color: rgb(0.45, 0.45, 0.45) });
 
-  const outBytes = await pdfDoc.save();
+  const outBytes = await pdfDoc.save(SAVE_OPTIONS);
   const buffer = Buffer.from(outBytes);
   return { buffer, contentHash: crypto.createHash("sha256").update(buffer).digest("hex") };
 }

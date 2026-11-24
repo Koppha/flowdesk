@@ -213,14 +213,16 @@ async function sendViaSmtp(to: string[], subject: string, text: string, html?: s
 
 // ─── Unified send ─────────────────────────────────────────────────────────────
 
-async function sendMail(args: { to: string[]; subject: string; text: string }): Promise<void> {
-  // The same notification as a short SMS to recipients with a phone number
-  // (when switched on under Settings > SMS notifications). Sent first and on
-  // its own, so it still goes out when the email service is down.
-  void smsForEmail(args.to, args.subject);
-  // And as a push to FlowDesk Mobile (lib/push.ts) - also for people who
-  // switched email off, so it goes before that filter.
-  void pushForEmail(args.to, args.subject, args.text);
+async function sendMail(args: { to: string[]; subject: string; text: string; emailOnly?: boolean }): Promise<void> {
+  if (!args.emailOnly) {
+    // The same notification as a short SMS to recipients with a phone number
+    // (when switched on under Settings > SMS notifications). Sent first and on
+    // its own, so it still goes out when the email service is down.
+    void smsForEmail(args.to, args.subject);
+    // And as a push to FlowDesk Mobile (lib/push.ts) - also for people who
+    // switched email off, so it goes before that filter.
+    void pushForEmail(args.to, args.subject, args.text);
+  }
   // Recipients who switched email notifications off (FlowDesk Mobile > Profile).
   // A subject is one line: the email API rejects line breaks ("not in the form
   // required for a subject"), and some are built from multi-line user text
@@ -3523,6 +3525,29 @@ export async function notifySignatureTurn(args: {
     await sendMail({ to: [args.approverEmail], subject: `[Action Required] Sign: ${args.documentTitle}`, text: body });
   } catch (error) {
     logger.warn("signature_turn_notification_failed", { document_id: args.documentId, error: serializeError(error) });
+  }
+}
+
+// Staff Chat: one email when messages have sat unread for a while (never one
+// per message). Email only - chat already pushes each message to the phone.
+// Says who wrote and how many, not what: the message text stays in FlowDesk.
+export async function notifyChatUnread(args: { email: string; name: string | null; total: number; fromNames: string[]; chatUrl: string }) {
+  try {
+    const who = args.fromNames.length > 3 ? `${args.fromNames.slice(0, 3).join(", ")} and others` : args.fromNames.join(", ");
+    const body = [
+      header("UNREAD CHAT MESSAGES"),
+      ``,
+      `Hello ${args.name || ""},`,
+      ``,
+      `You have ${args.total} unread chat message${args.total === 1 ? "" : "s"} in FlowDesk from ${who || "a colleague"}.`,
+      ``,
+      detailBlock([["Open Chat", args.chatUrl]]),
+      ``,
+      footer()
+    ].join("\n");
+    await sendMail({ to: [args.email], subject: `FlowDesk Chat: ${args.total} unread message${args.total === 1 ? "" : "s"}`, text: body, emailOnly: true });
+  } catch (error) {
+    logger.warn("chat_unread_email_failed", { email: args.email, error: serializeError(error) });
   }
 }
 

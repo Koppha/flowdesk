@@ -650,6 +650,31 @@ customRequestsRouter.get("/mine", async (req: AuthedRequest, res, next) => {
   }
 });
 
+// GET /custom-requests/all?type=CODE — admins see every submitted request of
+// a type (drafts stay private to their writers), with who it is waiting on.
+// Registered before "/:id".
+customRequestsRouter.get("/all", async (req: AuthedRequest, res, next) => {
+  try {
+    if (req.user!.role !== "ADMIN") throw forbidden("Only an administrator can see every request");
+    const type = typeof req.query.type === "string" ? req.query.type : null;
+    const rows = await query(
+      `SELECT s.id, s.request_type_id, s.requester_id, s.data, s.status, s.current_step_order, s.created_at, s.updated_at,
+              s.closed_at, rt.name AS request_type_name, rt.code AS request_type_code, u.full_name AS requester_name,
+              CASE WHEN s.status = 'IN_PROGRESS' THEN s.approval_chain -> s.current_step_order ->> 'approver_name' END AS waiting_on_name,
+              jsonb_array_length(COALESCE(s.approval_chain, '[]'::jsonb)) AS step_count
+         FROM custom_request_submissions s
+         JOIN custom_request_types rt ON rt.id = s.request_type_id
+         JOIN users u ON u.id = s.requester_id
+        WHERE s.status <> 'DRAFT' AND ($1::text IS NULL OR rt.code = $1::text)
+        ORDER BY s.created_at DESC`,
+      [type]
+    );
+    return res.json(rows);
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // GET /custom-requests/shared-with-me — approved Change Requests distributed
 // to the current user (read-only). Registered before "/:id".
 customRequestsRouter.get("/shared-with-me", async (req: AuthedRequest, res, next) => {

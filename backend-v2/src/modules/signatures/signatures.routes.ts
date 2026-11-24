@@ -23,6 +23,7 @@ import {
   listMyDocuments, type MyDocumentsState
 } from "./signatures.service.js";
 import { getSigningPerformance, getMySigningPerformance } from "./signatures.performance.js";
+import { SuggestPlacementSchema, suggestPlacement } from "./signatures.placementAi.js";
 
 const upload = multer({
   storage: persistentDiskStorage({
@@ -317,6 +318,24 @@ signaturesRouter.get("/documents/mine", async (req: AuthedRequest, res, next) =>
     await ensureSignaturesSchema();
     const items = await listSignableDocumentsForUser(req.user!.userId);
     return res.json({ items });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// POST /signatures/documents/:id/suggest-placement - where the signer's mark
+// belongs (signatures.placementAi.ts). Only for someone who may sign now.
+signaturesRouter.post("/documents/:id/suggest-placement", async (req: AuthedRequest, res, next) => {
+  try {
+    const doc = await getSignableDocument(req.params.id);
+    await assertCanSeeDocument(doc, req.user!);
+    const chain = Array.isArray(doc.approval_chain) ? doc.approval_chain : [];
+    const mayAct = doc.status === "OPEN" && (chain.length === 0 || chain[doc.current_step_order]?.approver_id === req.user!.userId);
+    if (!mayAct) return res.json({ suggestion: null, reason: "Not your turn" });
+    const parsed = SuggestPlacementSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest("Invalid request", parsed.error.flatten());
+    const suggestion = await suggestPlacement({ userId: req.user!.userId, doc, items: parsed.data.items, pages: parsed.data.pages });
+    return res.json({ suggestion });
   } catch (err) {
     return next(err);
   }
