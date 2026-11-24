@@ -40,6 +40,17 @@ type ApiKey = { id: string; label: string; keyPrefix: string; isActive: boolean;
 
 type ContractType = "individual" | "company";
 
+const REMINDER_CHANNEL_LABELS: Record<string, string> = {
+  EMAIL: "Email to customer", SMS: "SMS to customer", KAM_EMAIL: "Copy to key account manager"
+};
+
+// Same rule as the server's computeExpiryDate (start + N calendar months).
+function addMonths(isoDate: string, months: number) {
+  const d = new Date(isoDate + "T00:00:00Z");
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+
 function fmtDate(s: string | null | undefined) {
   if (!s) return "—";
   return new Date(s).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
@@ -167,6 +178,8 @@ export default function ServiceContracts() {
   const [renewDurationMonths, setRenewDurationMonths] = useState("");
   const [renewSaving, setRenewSaving] = useState(false);
   const [renewError, setRenewError] = useState<string | null>(null);
+  const [renewNote, setRenewNote] = useState("");
+  const [history, setHistory] = useState<{ renewals: any[]; reminders: any[] } | null>(null);
 
   const [categories, setCategories] = useState<ServiceCategory[]>([]);
   const [packages, setPackages] = useState<ServicePackage[]>([]);
@@ -179,7 +192,12 @@ export default function ServiceContracts() {
 
   const [notifEnabled, setNotifEnabled] = useState(false);
   const [notifRecipients, setNotifRecipients] = useState("");
-  const [notifDaysBefore, setNotifDaysBefore] = useState("");
+  const [notifConfig, setNotifConfig] = useState<any>(null);
+  const [notifDefaults, setNotifDefaults] = useState<any>(null);
+  const [notifPlaceholders, setNotifPlaceholders] = useState<string[]>([]);
+  const [notifSmsGatewayOn, setNotifSmsGatewayOn] = useState(true);
+  const [notifPreview, setNotifPreview] = useState<any>(null);
+  const [notifTesting, setNotifTesting] = useState(false);
   const [notifSaving, setNotifSaving] = useState(false);
   const [notifLoaded, setNotifLoaded] = useState(false);
 
@@ -246,21 +264,42 @@ export default function ServiceContracts() {
 
   async function refreshNotificationSettings() {
     try {
-      const resp = await api.serviceContractNotificationSettings();
-      setNotifEnabled(Boolean(resp.enabled));
-      setNotifRecipients(resp.recipients || "");
-      setNotifDaysBefore(resp.daysBefore || "");
+      applyNotificationSettings(await api.serviceContractNotificationSettings());
       setNotifLoaded(true);
+      refreshReminderPreview();
     } catch (e: any) { setError(String(e.message)); }
+  }
+
+  function applyNotificationSettings(resp: any) {
+    setNotifEnabled(Boolean(resp.enabled));
+    setNotifRecipients(resp.recipients || "");
+    setNotifConfig(resp.config);
+    setNotifDefaults(resp.defaults);
+    setNotifPlaceholders(resp.placeholders || []);
+    setNotifSmsGatewayOn(Boolean(resp.smsGatewayOn));
+  }
+
+  async function refreshReminderPreview() {
+    try { setNotifPreview(await api.serviceContractReminderPreview()); } catch { setNotifPreview(null); }
+  }
+
+  async function testReminder() {
+    setNotifTesting(true);
+    try {
+      const r = await api.testServiceContractReminder(notifConfig);
+      showNotice(`Test email: ${r.email}. Test SMS: ${r.sms}.`);
+    } catch (e: any) {
+      showNotice(e.message);
+    } finally {
+      setNotifTesting(false);
+    }
   }
 
   async function saveNotificationSettings() {
     setNotifSaving(true);
     try {
-      const resp = await api.updateServiceContractNotificationSettings({ enabled: notifEnabled, recipients: notifRecipients, daysBefore: notifDaysBefore });
-      setNotifEnabled(Boolean(resp.enabled));
-      setNotifRecipients(resp.recipients || "");
-      setNotifDaysBefore(resp.daysBefore || "");
+      applyNotificationSettings(await api.updateServiceContractNotificationSettings({ enabled: notifEnabled, recipients: notifRecipients, config: notifConfig }));
+      refreshReminderPreview();
       showNotice("Notification settings saved.");
     } catch (e: any) {
       showNotice(e.message);
@@ -294,6 +333,8 @@ export default function ServiceContracts() {
     setDetailLoading(true);
     setDetail(null);
     setRenewOpen(false);
+    setHistory(null);
+    api.serviceContractHistory(type, id).then(setHistory).catch(() => setHistory(null));
     try {
       setDetail(await api.serviceContractDetail(type, id));
     } catch (e: any) {
@@ -443,6 +484,7 @@ export default function ServiceContracts() {
     next.setUTCDate(next.getUTCDate() + 1);
     setRenewStartDate(next.toISOString().slice(0, 10));
     setRenewDurationMonths(String(detail.contractDurationMonths));
+    setRenewNote("");
     setRenewError(null);
     setRenewOpen(true);
   }
@@ -456,15 +498,11 @@ export default function ServiceContracts() {
     setRenewSaving(true);
     setRenewError(null);
     try {
-      const base = detailType === "individual" ? (detail as IndividualContract) : (detail as CompanyContract);
-      const payload: Record<string, any> = {
-        ...base,
-        keyAccountManagerEmail: base.keyAccountManagerEmail || undefined,
-        servicePackageStartDate: renewStartDate,
-        contractDurationMonths: Number(renewDurationMonths),
-        statusCode: "OPEN"
-      };
-      await api.updateServiceContract(detailType, detail.id, payload);
+      await api.renewServiceContract(detailType, detail.id, {
+        startDate: renewStartDate,
+        durationMonths: Number(renewDurationMonths),
+        note: renewNote.trim() || undefined
+      });
       setRenewOpen(false);
       await Promise.all([refreshLists(), refreshDashboard()]);
       await openDetail(detailType, detail.id);
@@ -844,20 +882,29 @@ export default function ServiceContracts() {
             <div className="review-card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <Repeat size={15} /> Renew Contract
             </div>
-            <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "0 0 12px" }}>
-              Currently expires {fmtDate(detail.expiryDate)}. Pick a new start date and duration - the expiry date is recalculated automatically, everything else stays the same.
-            </p>
-            {renewError && <pre className="inbox-error">{renewError}</pre>}
-            <div className="form-grid-3">
-              <label>New Start Date
-                <input type="date" value={renewStartDate} onChange={(e) => setRenewStartDate(e.target.value)} />
+            <div style={{ padding: "14px 16px 16px" }}>
+              <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "0 0 14px" }}>
+                Currently expires {fmtDate(detail.expiryDate)}. Pick the new start date and duration. The expiry date is worked out for you, the
+                status goes back to Open, and the current term is kept in the contract's renewal history.
+              </p>
+              {renewError && <pre className="inbox-error">{renewError}</pre>}
+              <div className="form-grid-3" style={{ alignItems: "end" }}>
+                <label>New Start Date
+                  <input type="date" value={renewStartDate} onChange={(e) => setRenewStartDate(e.target.value)} />
+                </label>
+                <label>Duration
+                  <select className="ep-form-select" value={renewDurationMonths} onChange={(e) => setRenewDurationMonths(e.target.value)}>
+                    {durations.filter((d) => d.is_active).map((d) => <option key={d.months} value={d.months}>{d.label}</option>)}
+                  </select>
+                </label>
+                <label>New Expiry Date
+                  <input value={renewStartDate && renewDurationMonths ? fmtDate(addMonths(renewStartDate, Number(renewDurationMonths))) : "—"} readOnly />
+                </label>
+              </div>
+              <label style={{ display: "block", marginTop: 12 }}>Note (optional)
+                <input value={renewNote} onChange={(e) => setRenewNote(e.target.value)} maxLength={500} placeholder="e.g. Renewed on the same package after customer call" />
               </label>
-              <label>Duration
-                <select className="ep-form-select" value={renewDurationMonths} onChange={(e) => setRenewDurationMonths(e.target.value)}>
-                  {durations.filter((d) => d.is_active).map((d) => <option key={d.months} value={d.months}>{d.label}</option>)}
-                </select>
-              </label>
-              <div style={{ display: "flex", alignItems: "flex-end", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
                 <button className="button button-primary" disabled={renewSaving} onClick={submitRenew}>{renewSaving ? "Renewing…" : "Confirm Renewal"}</button>
                 <button className="button button-subtle" onClick={() => setRenewOpen(false)}>Cancel</button>
               </div>
@@ -905,6 +952,60 @@ export default function ServiceContracts() {
                 <ReviewField icon={Clock} label="Package Start Date" value={fmtDate(detail.servicePackageStartDate)} />
                 <ReviewField icon={Timer} label="Duration" value={`${detail.contractDurationMonths} months`} />
                 <ReviewField icon={AlertTriangle} label="Expiry Date" value={fmtDate(detail.expiryDate)} />
+              </div>
+            </div>
+
+            <div className="review-card" style={{ marginTop: 14 }}>
+              <div className="review-card-title">Renewals</div>
+              <div style={{ padding: "12px 16px 14px" }}>
+                {!history ? <span style={{ color: "var(--muted)", fontSize: 13 }}>Loading…</span>
+                  : history.renewals.length === 0 ? <span style={{ color: "var(--muted)", fontSize: 13 }}>Not renewed in FlowDesk yet.</span>
+                  : (
+                    <div className="ep-table-wrap">
+                      <table className="ep-table">
+                        <thead><tr><th>Renewed</th><th>By</th><th>Previous term</th><th>New term</th><th>Note</th></tr></thead>
+                        <tbody>
+                          {history.renewals.map((r, i) => (
+                            <tr key={i}>
+                              <td>{fmtDate(r.renewed_at)}</td>
+                              <td>{r.renewed_by_name || "—"}</td>
+                              <td>{fmtDate(r.previous_start_date)} – {fmtDate(r.previous_expiry_date)} ({r.previous_duration_months} mo)</td>
+                              <td>{fmtDate(r.new_start_date)} – {fmtDate(r.new_expiry_date)} ({r.new_duration_months} mo)</td>
+                              <td>{r.note || "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+              </div>
+            </div>
+
+            <div className="review-card" style={{ marginTop: 14 }}>
+              <div className="review-card-title">Expiry Reminders Sent</div>
+              <div style={{ padding: "12px 16px 14px" }}>
+                {!history ? <span style={{ color: "var(--muted)", fontSize: 13 }}>Loading…</span>
+                  : history.reminders.length === 0 ? <span style={{ color: "var(--muted)", fontSize: 13 }}>No reminders sent for this contract yet.</span>
+                  : (
+                    <div className="ep-table-wrap">
+                      <table className="ep-table">
+                        <thead><tr><th>Date</th><th>How</th><th>To</th><th>For expiry</th><th>Result</th></tr></thead>
+                        <tbody>
+                          {history.reminders.map((r, i) => (
+                            <tr key={i}>
+                              <td>{fmtDate(r.created_at)}</td>
+                              <td>{REMINDER_CHANNEL_LABELS[r.channel] || r.channel}</td>
+                              <td>{r.recipient}</td>
+                              <td>{fmtDate(r.expiry_date)}</td>
+                              <td title={r.error || ""} style={{ color: r.status === "SENT" ? "#065f46" : r.status === "FAILED" ? "#991b1b" : "var(--muted)", fontWeight: 600 }}>
+                                {r.status === "SENT" ? "Sent" : r.status === "FAILED" ? `Failed${r.error ? `: ${r.error.slice(0, 60)}` : ""}` : "Sending"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
               </div>
             </div>
           </>
@@ -1323,45 +1424,17 @@ export default function ServiceContracts() {
           )}
 
           {settingsTab === "NOTIFICATIONS" && canManageNotifications && (
-            <div className="ep-panel" style={{ marginTop: 14 }}>
-              <div className="ep-panel-header" style={{ padding: "14px 20px" }}>
-                <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}><Bell size={16} /> Expiry Notification Digest</h3>
-                <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--muted)" }}>
-                  One email, sent to the list below, whenever open contracts hit one of the day thresholds before their expiry date.
-                </p>
-              </div>
-              {!notifLoaded ? (
-                <div style={{ padding: 20, color: "var(--muted)" }}>Loading…</div>
-              ) : (
-                <div style={{ padding: "6px 20px 20px" }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, marginBottom: 16 }}>
-                    <input type="checkbox" checked={notifEnabled} onChange={(e) => setNotifEnabled(e.target.checked)} />
-                    Enable expiry notifications
-                  </label>
-                  <div className="form-grid-2">
-                    <label>Recipients (comma-separated emails)
-                      <textarea
-                        rows={3}
-                        value={notifRecipients}
-                        onChange={(e) => setNotifRecipients(e.target.value)}
-                        placeholder="e.g. enterprise@etl.co.ls, billing@etl.co.ls"
-                      />
-                    </label>
-                    <label>Days before expiry to remind (comma-separated)
-                      <input
-                        value={notifDaysBefore}
-                        onChange={(e) => setNotifDaysBefore(e.target.value)}
-                        placeholder="e.g. 90,30,7,1,0"
-                      />
-                      <span style={{ fontSize: 11.5, color: "var(--muted)" }}>0 means "expires today".</span>
-                    </label>
-                  </div>
-                  <button className="button button-primary" disabled={notifSaving} onClick={saveNotificationSettings} style={{ marginTop: 6 }}>
-                    {notifSaving ? "Saving…" : "Save Notification Settings"}
-                  </button>
-                </div>
-              )}
-            </div>
+            <ReminderSettingsPanel
+              loaded={notifLoaded && !!notifConfig}
+              enabled={notifEnabled} setEnabled={setNotifEnabled}
+              recipients={notifRecipients} setRecipients={setNotifRecipients}
+              config={notifConfig} setConfig={setNotifConfig}
+              defaults={notifDefaults} placeholders={notifPlaceholders}
+              smsGatewayOn={notifSmsGatewayOn} preview={notifPreview}
+              saving={notifSaving} testing={notifTesting}
+              onSave={saveNotificationSettings} onTest={testReminder}
+              onOpenContract={(type, id) => openDetail(type, id)}
+            />
           )}
         </>
       )}
@@ -1599,6 +1672,168 @@ function LookupsPanel({ tab, categories, packages, durations, statuses, onChange
         <div style={{ display: "flex", alignItems: "flex-end" }}>
           <button className="button button-primary" disabled={busy} onClick={addStatus}><Plus size={14} /> Add Status</button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Settings > Notifications: monthly expiry reminders ─────────────────
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function reminderExample(dayOfMonth: number, monthsBefore: number) {
+  const now = new Date();
+  const expMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + Math.max(monthsBefore, 1), 28));
+  const dates: string[] = [];
+  for (let i = monthsBefore - 1; i >= 0; i--) {
+    const d = new Date(Date.UTC(expMonth.getUTCFullYear(), expMonth.getUTCMonth() - i, dayOfMonth));
+    dates.push(`${d.getUTCDate()} ${MONTH_SHORT[d.getUTCMonth()]}`);
+  }
+  const exp = `28 ${MONTH_SHORT[expMonth.getUTCMonth()]} ${expMonth.getUTCFullYear()}`;
+  const list = dates.length > 1 ? `${dates.slice(0, -1).join(", ")} and ${dates[dates.length - 1]}` : dates[0];
+  return `A contract expiring ${exp} is reminded on ${list}.`;
+}
+
+function ReminderSettingsPanel(props: {
+  loaded: boolean;
+  enabled: boolean; setEnabled: (v: boolean) => void;
+  recipients: string; setRecipients: (v: string) => void;
+  config: any; setConfig: (v: any) => void;
+  defaults: any; placeholders: string[];
+  smsGatewayOn: boolean; preview: any;
+  saving: boolean; testing: boolean;
+  onSave: () => void; onTest: () => void;
+  onOpenContract: (type: ContractType, id: string) => void;
+}) {
+  const { config: c } = props;
+  const set = (patch: Record<string, any>) => props.setConfig({ ...c, ...patch });
+  if (!props.loaded || !c) {
+    return <div className="ep-panel" style={{ marginTop: 14, padding: 20, color: "var(--muted)" }}>Loading…</div>;
+  }
+  const p = props.preview;
+  const sectionTitle: React.CSSProperties = { fontSize: 13, fontWeight: 800, margin: "18px 0 10px", color: "var(--text)" };
+  const hint: React.CSSProperties = { fontSize: 11.5, color: "var(--muted)", fontWeight: 400 };
+  const check: React.CSSProperties = { display: "flex", alignItems: "flex-start", gap: 8, fontWeight: 600, marginBottom: 10 };
+  return (
+    <div className="ep-panel" style={{ marginTop: 14 }}>
+      <div className="ep-panel-header" style={{ padding: "14px 20px" }}>
+        <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}><Bell size={16} /> Expiry Reminders</h3>
+        <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--muted)" }}>
+          Once a month, every open contract that is close to expiring gets a reminder by email and SMS, with a copy to its key account manager.
+        </p>
+      </div>
+      <div style={{ padding: "6px 20px 20px" }}>
+        <label style={{ ...check, fontSize: 14 }}>
+          <input type="checkbox" checked={props.enabled} onChange={(e) => props.setEnabled(e.target.checked)} />
+          Send expiry reminders
+        </label>
+
+        <div style={sectionTitle}>When</div>
+        <div className="form-grid-3">
+          <label>Day of the month
+            <select className="ep-form-select" value={c.dayOfMonth} onChange={(e) => set({ dayOfMonth: Number(e.target.value) })}>
+              {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => <option key={d} value={d}>{d === 1 ? "1st" : d === 2 ? "2nd" : d === 3 ? "3rd" : `${d}th`}</option>)}
+            </select>
+          </label>
+          <label>Months before expiry
+            <select className="ep-form-select" value={c.monthsBefore} onChange={(e) => set({ monthsBefore: Number(e.target.value) })}>
+              {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => <option key={m} value={m}>{m} month{m === 1 ? "" : "s"}</option>)}
+            </select>
+          </label>
+          <label>From (Lesotho time)
+            <select className="ep-form-select" value={c.sendHour} onChange={(e) => set({ sendHour: Number(e.target.value) })}>
+              {Array.from({ length: 13 }, (_, i) => i + 6).map((h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
+            </select>
+          </label>
+        </div>
+        <p style={{ ...hint, margin: "6px 0 0" }}>{reminderExample(c.dayOfMonth, c.monthsBefore)}</p>
+
+        <div style={sectionTitle}>Who gets them</div>
+        <label style={check}>
+          <input type="checkbox" checked={c.customerEmail} onChange={(e) => set({ customerEmail: e.target.checked })} />
+          <span>Email the customer <span style={hint}>(the contract's email; for a company, the contact email)</span></span>
+        </label>
+        <label style={check}>
+          <input type="checkbox" checked={c.customerSms} onChange={(e) => set({ customerSms: e.target.checked })} />
+          <span>SMS the customer <span style={hint}>(the contract's mobile number)</span>
+            {c.customerSms && !props.smsGatewayOn && (
+              <span style={{ display: "block", ...hint, color: "#b45309" }}>SMS is switched off under Settings &gt; SMS notifications, so no SMS will go out until it is on.</span>
+            )}
+          </span>
+        </label>
+        <label style={check}>
+          <input type="checkbox" checked={c.copyKam} onChange={(e) => set({ copyKam: e.target.checked })} />
+          <span>Copy the key account manager <span style={hint}>(a copy of each email, plus one SMS saying how many of their contracts were reminded)</span></span>
+        </label>
+        <label style={{ display: "block", marginTop: 6 }}>Staff summary (comma-separated emails, optional)
+          <textarea rows={2} value={props.recipients} onChange={(e) => props.setRecipients(e.target.value)} placeholder="e.g. enterprise@etl.co.ls, billing@etl.co.ls" />
+          <span style={hint}>One email listing every contract reminded that day and who it went to.</span>
+        </label>
+
+        <div style={sectionTitle}>Messages</div>
+        <p style={{ ...hint, margin: "0 0 10px" }}>
+          These fill in for each contract: {props.placeholders.map((ph) => <code key={ph} style={{ marginRight: 6 }}>{ph}</code>)}
+          <br /><code>{"{kamContact}"}</code> becomes "your key account manager, Name (email)", or "us" when the contract has none.
+        </p>
+        <div className="form-grid-2">
+          <label>Email header (company name)
+            <input value={c.brand} maxLength={80} onChange={(e) => set({ brand: e.target.value })} />
+          </label>
+          <label>SMS sender name (optional)
+            <input value={c.smsSender} maxLength={11} onChange={(e) => set({ smsSender: e.target.value })} placeholder="Gateway default" />
+            <span style={hint}>Up to 11 characters. Leave it empty unless the gateway has this name registered.</span>
+          </label>
+        </div>
+        <label style={{ display: "block", marginTop: 10 }}>Email subject
+          <input value={c.emailSubject} maxLength={200} onChange={(e) => set({ emailSubject: e.target.value })} />
+        </label>
+        <label style={{ display: "block", marginTop: 10 }}>Email message
+          <textarea rows={11} value={c.emailBody} maxLength={4000} onChange={(e) => set({ emailBody: e.target.value })} />
+          <span style={hint}>Lines written as "Label : value" show as a neat table in the email.</span>
+        </label>
+        <label style={{ display: "block", marginTop: 10 }}>SMS text
+          <textarea rows={3} value={c.smsText} maxLength={320} onChange={(e) => set({ smsText: e.target.value })} />
+          <span style={hint}>An SMS is cut at 160 characters once the details are filled in; keep it short.</span>
+        </label>
+        {props.defaults && (
+          <button className="button small-button button-subtle" style={{ marginTop: 8 }}
+            onClick={() => set({ brand: props.defaults.brand, emailSubject: props.defaults.emailSubject, emailBody: props.defaults.emailBody, smsText: props.defaults.smsText })}>
+            <RefreshCw size={13} /> Use the default texts
+          </button>
+        )}
+
+        <div style={{ display: "flex", gap: 8, marginTop: 18, flexWrap: "wrap" }}>
+          <button className="button button-primary" disabled={props.saving} onClick={props.onSave}>{props.saving ? "Saving…" : "Save Reminder Settings"}</button>
+          <button className="button button-subtle" disabled={props.testing} onClick={props.onTest}>{props.testing ? "Sending…" : "Send me a test"}</button>
+        </div>
+        <p style={{ ...hint, margin: "6px 0 0" }}>The test sends the email and SMS above to your own email and phone, filled in with a sample contract.</p>
+
+        <div style={sectionTitle}>Next reminders</div>
+        {!p ? <span style={hint}>Loading…</span> : (
+          <>
+            <p style={{ fontSize: 13, margin: "0 0 10px" }}>
+              {p.enabled ? <>Next run: <b>{fmtDate(p.runDate)}</b> from {String(c.sendHour).padStart(2, "0")}:00. </> : <><b>Reminders are switched off</b>, so nothing will be sent. If they were on, the next run would be {fmtDate(p.runDate)}: </>}
+              {p.contracts} open contract{p.contracts === 1 ? "" : "s"} would be reminded ({p.withEmail} with an email, {p.withPhone} with a mobile number,
+              {" "}{p.withKam} with a key account manager{p.noContact ? `, ${p.noContact} with no way to reach them` : ""}).
+              {p.lastRun && <> Last run: {fmtDate(p.lastRun.created_at)}.</>}
+            </p>
+            {p.sample.length > 0 && (
+              <div className="ep-table-wrap">
+                <table className="ep-table">
+                  <thead><tr><th>Contract</th><th>Customer</th><th>Expires</th><th>Email</th><th>Mobile</th><th>Key account manager</th></tr></thead>
+                  <tbody>
+                    {p.sample.map((r: any) => (
+                      <tr key={`${r.type}-${r.id}`} style={{ cursor: "pointer" }} onClick={() => props.onOpenContract(r.type, r.id)}>
+                        <td>{r.contractNumber}</td><td>{r.name}</td><td>{fmtDate(r.expiryDate)}</td>
+                        <td>{r.email || "—"}</td><td>{r.phone || "—"}</td><td>{r.kamName || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {p.contracts > p.sample.length && <p style={{ ...hint, margin: "8px 0 0" }}>Showing the first {p.sample.length} of {p.contracts}.</p>}
+              </div>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

@@ -19,7 +19,11 @@ import {
 } from "../../lib/systemSettings.js";
 import { canAccessServiceContracts, canManageServiceContracts, canManageServiceContractNotifications } from "../../lib/serviceContractsPermissions.js";
 import { generateApiKey } from "../../lib/apiKeyAuth.js";
-import { notifyServiceContractsExpiring } from "../../lib/notifications.js";
+import { getSmsSettings } from "../../lib/sms.js";
+import {
+  DEFAULT_REMINDER_CONFIG, REMINDER_PLACEHOLDERS, getReminderConfig, saveReminderConfig, previewNextRun, sendTestReminder,
+  runMonthlyReminders, remindersForContract
+} from "./service-contracts.reminders.js";
 import { logger } from "../../lib/logger.js";
 import {
   computeExpiryDate, resolveKeyAccountManagerId, mapIndividualContract, mapCompanyContract,
@@ -560,14 +564,10 @@ serviceContractsRouter.patch("/api-keys/:id/active", async (req: AuthedRequest, 
   } catch (err) { return next(err); }
 });
 
-// ── Expiry notification settings (its own, narrower permission - see
-// canManageServiceContractNotifications's own comment) ─────────────────
-
-const DEFAULT_NOTIFICATION_DAYS = "90,30,7,1,0";
-
-function parseDaysBefore(raw: string): number[] {
-  return raw.split(",").map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n >= 0 && n <= 3650);
-}
+// ── Expiry reminders (customer email + SMS on a set day each month, copy
+// to the key account manager, summary to a staff list) - see
+// service-contracts.reminders.ts. Set up by anyone who can manage contracts
+// (or holds the separate notifications grant).
 
 async function requireManageNotifications(req: AuthedRequest) {
   if (!(await canManageServiceContractNotifications(req.user!.userId, req.user!.role))) {
@@ -575,108 +575,147 @@ async function requireManageNotifications(req: AuthedRequest) {
   }
 }
 
+async function notificationSettingsPayload() {
+  const enabled = await getBooleanSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationsEnabled, false);
+  const recipients = await getStringSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationRecipients, "");
+  const config = await getReminderConfig();
+  const sms = await getSmsSettings();
+  return { enabled, recipients: recipients || "", config, defaults: DEFAULT_REMINDER_CONFIG, placeholders: REMINDER_PLACEHOLDERS, smsGatewayOn: sms.enabled };
+}
+
 serviceContractsRouter.get("/notification-settings", async (req: AuthedRequest, res, next) => {
   try {
     await requireManageNotifications(req);
-    const enabled = await getBooleanSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationsEnabled, false);
-    const recipients = await getStringSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationRecipients, "");
-    const daysBefore = await getStringSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationDaysBefore, DEFAULT_NOTIFICATION_DAYS);
-    return res.json({ enabled, recipients: recipients || "", daysBefore: daysBefore || DEFAULT_NOTIFICATION_DAYS });
+    return res.json(await notificationSettingsPayload());
   } catch (err) { return next(err); }
+});
+
+const ReminderConfigSchema = z.object({
+  customerEmail: z.boolean(),
+  customerSms: z.boolean(),
+  copyKam: z.boolean(),
+  monthsBefore: z.number().int().min(1).max(12),
+  dayOfMonth: z.number().int().min(1).max(28),
+  sendHour: z.number().int().min(0).max(23),
+  brand: z.string().trim().min(1).max(80),
+  smsSender: z.string().trim().max(11),
+  emailSubject: z.string().trim().min(1).max(200),
+  emailBody: z.string().trim().min(1).max(4000),
+  smsText: z.string().trim().min(1).max(320)
 });
 
 const NotificationSettingsSchema = z.object({
   enabled: z.boolean(),
   recipients: z.string().trim(),
-  daysBefore: z.string().trim()
+  config: ReminderConfigSchema
 });
 
 serviceContractsRouter.put("/notification-settings", async (req: AuthedRequest, res, next) => {
   try {
     await requireManageNotifications(req);
     const parsed = NotificationSettingsSchema.safeParse(req.body);
-    if (!parsed.success) throw badRequest("Invalid payload", parsed.error.flatten());
-    const recipientList = parsed.data.recipients.split(/[;,]/).map((e) => e.trim()).filter(Boolean);
-    if (parsed.data.enabled && recipientList.length === 0) {
-      throw badRequest("At least one recipient email is required to enable notifications");
-    }
+    if (!parsed.success) throw badRequest("Invalid notification settings", parsed.error.flatten());
+    const recipientList = parsed.data.recipients.split(/[;,\s]+/).map((e) => e.trim()).filter(Boolean);
     if (!recipientList.every((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) {
-      throw badRequest("One or more recipient emails look invalid");
+      throw badRequest("One or more staff summary emails look invalid");
     }
-    const daysList = parseDaysBefore(parsed.data.daysBefore);
-    if (daysList.length === 0) throw badRequest("Enter at least one valid number of days (0-3650)");
-
+    const c = parsed.data.config;
+    if (parsed.data.enabled && !c.customerEmail && !c.customerSms && !c.copyKam && recipientList.length === 0) {
+      throw badRequest("Switch on at least one way of sending (customer email, customer SMS, key account manager copy or a staff summary email)");
+    }
     await setBooleanSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationsEnabled, parsed.data.enabled);
     await setStringSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationRecipients, recipientList.join(", "));
-    await setStringSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationDaysBefore, daysList.join(","));
-    return res.json({ enabled: parsed.data.enabled, recipients: recipientList.join(", "), daysBefore: daysList.join(",") });
+    await saveReminderConfig(c);
+    logger.info("service_contract_reminder_settings_saved", { by: req.user!.userId, enabled: parsed.data.enabled, ...c, emailBody: undefined, smsText: undefined });
+    return res.json(await notificationSettingsPayload());
+  } catch (err) { return next(err); }
+});
+
+// Who the next run would reach - counts plus the first 50 contracts.
+serviceContractsRouter.get("/notification-settings/preview", async (req: AuthedRequest, res, next) => {
+  try {
+    await requireManageNotifications(req);
+    return res.json(await previewNextRun());
+  } catch (err) { return next(err); }
+});
+
+// Sends the customer email + SMS (with a sample contract) to the person
+// testing, using the texts as currently typed (not yet saved).
+serviceContractsRouter.post("/notification-settings/test", async (req: AuthedRequest, res, next) => {
+  try {
+    await requireManageNotifications(req);
+    const parsed = ReminderConfigSchema.safeParse(req.body?.config);
+    if (!parsed.success) throw badRequest("Invalid notification settings", parsed.error.flatten());
+    const me = (await query<{ email: string | null; phone: string | null; full_name: string | null }>(
+      `SELECT email, phone, full_name FROM users WHERE id = $1`, [req.user!.userId]
+    ))[0];
+    return res.json(await sendTestReminder({ email: me?.email ?? null, phone: me?.phone ?? null, name: me?.full_name ?? null }, parsed.data));
+  } catch (err) { return next(err); }
+});
+
+// ── Renew ───────────────────────────────────────────────────────────────
+// Its own endpoint (not the full edit PUT): only the term changes, so a
+// migrated contract with an odd field elsewhere can still be renewed, and
+// the term it replaces is kept in service_contract_renewals.
+
+const RenewSchema = z.object({
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  durationMonths: z.number().int().min(1).max(240),
+  note: z.string().trim().max(500).optional()
+});
+
+serviceContractsRouter.post("/:type(individual|company)/:id/renew", async (req: AuthedRequest, res, next) => {
+  try {
+    await requireManage(req);
+    const type = req.params.type as "individual" | "company";
+    const table = type === "individual" ? "individual_service_contracts" : "company_service_contracts";
+    const parsed = RenewSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest("Pick a valid start date and duration", parsed.error.flatten());
+    const current = (await query<any>(
+      `SELECT id, service_package_start_date::text AS start, contract_duration_months AS months, expiry_date::text AS expiry, status_code
+         FROM ${table} WHERE id = $1`, [req.params.id]
+    ))[0];
+    if (!current) throw notFound();
+    const { startDate, durationMonths, note } = parsed.data;
+    const newExpiry = computeExpiryDate(startDate, durationMonths);
+    if (newExpiry <= current.expiry) throw badRequest(`The new term must end after the current expiry date (${current.expiry})`);
+    const me = (await query<{ full_name: string | null }>(`SELECT full_name FROM users WHERE id = $1`, [req.user!.userId]))[0];
+    await query(
+      `UPDATE ${table} SET service_package_start_date = $2, contract_duration_months = $3, expiry_date = $4, status_code = 'OPEN', updated_at = now() WHERE id = $1`,
+      [req.params.id, startDate, durationMonths, newExpiry]
+    );
+    await query(
+      `INSERT INTO service_contract_renewals (contract_type, contract_id, previous_start_date, previous_duration_months, previous_expiry_date,
+         previous_status_code, new_start_date, new_duration_months, new_expiry_date, note, renewed_by, renewed_by_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [type, req.params.id, current.start, current.months, current.expiry, current.status_code, startDate, durationMonths, newExpiry,
+        note || null, req.user!.userId, me?.full_name ?? null]
+    );
+    return res.json({ ok: true, expiryDate: newExpiry });
+  } catch (err) { return next(err); }
+});
+
+// Renewals + reminders sent, for the contract's detail page.
+serviceContractsRouter.get("/:type(individual|company)/:id/history", async (req: AuthedRequest, res, next) => {
+  try {
+    const renewals = await query<any>(
+      `SELECT previous_start_date::text, previous_duration_months, previous_expiry_date::text, previous_status_code,
+              new_start_date::text, new_duration_months, new_expiry_date::text, note, renewed_by_name, renewed_at
+         FROM service_contract_renewals WHERE contract_type = $1 AND contract_id = $2 ORDER BY renewed_at DESC`,
+      [req.params.type, req.params.id]
+    );
+    const reminders = await remindersForContract(req.params.type, req.params.id);
+    return res.json({ renewals, reminders });
   } catch (err) { return next(err); }
 });
 
 // ── Expiry reminder worker ──────────────────────────────────────────────
-// In-process interval, same pattern as Vendor Contracts' own reminder
-// worker (vendor-contracts.routes.ts) - except settings-driven (global
-// recipients + configurable thresholds) rather than per-contract, since
-// the migrated legacy data's key_account_manager field is often blank or
-// unreliable free text (see the service contract migration's own findings).
-async function runServiceContractReminderCycle() {
-  try {
-    const enabled = await getBooleanSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationsEnabled, false);
-    if (!enabled) return;
-    const recipientsRaw = await getStringSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationRecipients, "");
-    const recipients = (recipientsRaw || "").split(/[;,]/).map((e) => e.trim()).filter(Boolean);
-    if (!recipients.length) return;
-    const daysBeforeRaw = await getStringSystemSetting(SYSTEM_SETTING_KEYS.serviceContractsNotificationDaysBefore, DEFAULT_NOTIFICATION_DAYS);
-    const daysBeforeList = parseDaysBefore(daysBeforeRaw || DEFAULT_NOTIFICATION_DAYS);
-    if (!daysBeforeList.length) return;
-
-    const individualRows = await query<any>(
-      `SELECT id, contract_number, first_name, surname, expiry_date::text AS expiry_date FROM individual_service_contracts WHERE status_code='OPEN'`
-    );
-    const companyRows = await query<any>(
-      `SELECT id, contract_number, company_name, expiry_date::text AS expiry_date FROM company_service_contracts WHERE status_code='OPEN'`
-    );
-    const allContracts = [
-      ...individualRows.map((r) => ({ type: "individual" as const, id: r.id, contractNumber: r.contract_number, name: `${r.first_name} ${r.surname}`, expiryDate: r.expiry_date })),
-      ...companyRows.map((r) => ({ type: "company" as const, id: r.id, contractNumber: r.contract_number, name: r.company_name, expiryDate: r.expiry_date }))
-    ];
-
-    const today = new Date().toISOString().slice(0, 10);
-    for (const daysBefore of daysBeforeList) {
-      const due = allContracts.filter((c) => {
-        const expiry = new Date(c.expiryDate + "T00:00:00Z");
-        const remindOn = new Date(expiry);
-        remindOn.setUTCDate(remindOn.getUTCDate() - daysBefore);
-        return remindOn.toISOString().slice(0, 10) === today;
-      });
-      if (!due.length) continue;
-
-      // Skip ones already logged as sent for this exact (contract, threshold, day).
-      const notYetSent: typeof due = [];
-      for (const c of due) {
-        const existing = await query<{ id: string }>(
-          `SELECT id FROM service_contract_reminder_log WHERE contract_type=$1 AND contract_id=$2 AND days_before=$3 AND remind_on=$4`,
-          [c.type, c.id, daysBefore, today]
-        );
-        if (!existing[0]) notYetSent.push(c);
-      }
-      if (!notYetSent.length) continue;
-
-      await notifyServiceContractsExpiring({ recipients, daysBefore, contracts: notYetSent });
-      for (const c of notYetSent) {
-        await query(
-          `INSERT INTO service_contract_reminder_log (contract_type, contract_id, days_before, remind_on) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-          [c.type, c.id, daysBefore, today]
-        );
-      }
-    }
-  } catch (err) {
-    logger.warn("service_contract_reminder_cycle_failed", { error: String(err) });
-  }
-}
-
+// Checks every 15 minutes; runMonthlyReminders itself decides whether today
+// (Lesotho time, from the database) is the day and the hour has come, and
+// claims the month's run so only one PROD server sends.
 export function startServiceContractReminderWorker() {
-  const intervalMinutes = Number(process.env.SERVICE_CONTRACT_REMINDER_INTERVAL_MINUTES || 60);
-  runServiceContractReminderCycle().catch(() => {});
-  setInterval(() => { runServiceContractReminderCycle().catch(() => {}); }, intervalMinutes * 60_000);
+  const intervalMinutes = Number(process.env.SERVICE_CONTRACT_REMINDER_INTERVAL_MINUTES || 15);
+  const tick = () => runMonthlyReminders().catch((err) => logger.warn("service_contract_reminder_cycle_failed", { error: String(err) }));
+  setTimeout(tick, 120_000);
+  setInterval(tick, intervalMinutes * 60_000);
 }

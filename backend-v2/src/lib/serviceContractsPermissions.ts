@@ -46,8 +46,10 @@ export async function canManageServiceContracts(userId: string, role: string): P
   return hasFeatureGrant(userId, role, "service_contracts_manage", MANAGE_DEFAULT_ROLES);
 }
 
-// Narrowest gate: changing who the expiry-notification digest goes to, its
-// thresholds, and whether it's on at all.
+// Expiry reminders: who gets them, when, and what they say. Anyone who can
+// manage the contracts can set these up (asked for 2026-11-24); the separate
+// notifications grant still works for someone who should only do this.
 export async function canManageServiceContractNotifications(userId: string, role: string): Promise<boolean> {
-  return hasFeatureGrant(userId, role, "service_contracts_notifications", NOTIFICATIONS_DEFAULT_ROLES);
+  if (await hasFeatureGrant(userId, role, "service_contracts_notifications", NOTIFICATIONS_DEFAULT_ROLES)) return true;
+  return canManageServiceContracts(userId, role);
 }

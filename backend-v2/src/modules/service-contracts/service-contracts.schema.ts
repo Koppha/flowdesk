@@ -130,6 +130,51 @@ export async function ensureServiceContractsSchema() {
       UNIQUE (contract_type, contract_id, days_before, remind_on)
     )
   `);
+
+  // Every renewal, with the term it replaced - Renew used to overwrite the
+  // start date/duration with no trace of the previous term.
+  await query(`
+    CREATE TABLE IF NOT EXISTS service_contract_renewals (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      contract_type text NOT NULL,
+      contract_id uuid NOT NULL,
+      previous_start_date date,
+      previous_duration_months int,
+      previous_expiry_date date,
+      previous_status_code text,
+      new_start_date date NOT NULL,
+      new_duration_months int NOT NULL,
+      new_expiry_date date NOT NULL,
+      note text,
+      renewed_by uuid REFERENCES users(id),
+      renewed_by_name text,
+      renewed_at timestamptz NOT NULL DEFAULT now()
+    )
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS idx_service_contract_renewals_contract ON service_contract_renewals(contract_type, contract_id, renewed_at DESC)`);
+
+  // One row per message of the monthly expiry reminders (customer email,
+  // customer SMS, key account manager copy). The unique key is also the
+  // claim: both PROD servers run the worker, and whichever inserts the row
+  // first sends it. expiry_date is part of it, so a renewed contract gets
+  // reminders again for its new term.
+  await query(`
+    CREATE TABLE IF NOT EXISTS service_contract_reminders (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      contract_type text NOT NULL,
+      contract_id uuid NOT NULL,
+      expiry_date date NOT NULL,
+      remind_month date NOT NULL,
+      channel text NOT NULL,
+      recipient text NOT NULL,
+      status text NOT NULL DEFAULT 'SENDING',
+      error text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      sent_at timestamptz,
+      UNIQUE (contract_type, contract_id, expiry_date, remind_month, channel, recipient)
+    )
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS idx_service_contract_reminders_contract ON service_contract_reminders(contract_type, contract_id, created_at DESC)`);
 }
 
 // ── Shared helpers ──────────────────────────────────────────────────────

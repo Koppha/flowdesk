@@ -52,7 +52,9 @@ async function sendTeamsCard(card: TeamsCard): Promise<void> {
 
 // ─── Transport: HTTP Email API ────────────────────────────────────────────────
 
-function textToHtml(text: string): string {
+function textToHtml(text: string, opts: { brand?: string; footerText?: string } = {}): string {
+  const brand = opts.brand || "FlowDesk";
+  const footerText = opts.footerText || "This is an automated notification from FlowDesk. Please do not reply to this email.";
   // Not CORS_ORIGIN - that's often a comma-separated list of allowed
   // origins (see app.ts), which breaks as a single clickable link/href.
   // APP_URL is always exactly one hostname.
@@ -142,21 +144,21 @@ function textToHtml(text: string): string {
 <body style="margin:0;padding:0;background:#f3f4f6;font-family:Arial,sans-serif;font-size:14px;color:#1a1a1a">
   <div style="max-width:600px;margin:32px auto;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.1)">
     <div style="background:#1d4ed8;padding:18px 28px;display:flex;align-items:center;gap:10px">
-      <span style="color:#fff;font-size:20px;font-weight:700;letter-spacing:.5px">FlowDesk</span>
+      <span style="color:#fff;font-size:20px;font-weight:700;letter-spacing:.5px">${esc(brand)}</span>
     </div>
     <div style="padding:28px">
       <h2 style="margin:0 0 20px;font-size:16px;font-weight:700;color:#111;text-transform:uppercase;letter-spacing:.5px">${esc(titleLine)}</h2>
       ${htmlLines.join("\n      ")}
     </div>
     <div style="background:#f9fafb;border-top:1px solid #e5e7eb;padding:14px 28px;font-size:12px;color:#6b7280">
-      This is an automated notification from FlowDesk. Please do not reply to this email.
+      ${esc(footerText)}
     </div>
   </div>
 </body>
 </html>`;
 }
 
-async function sendViaEmailApi(recipient: string, subject: string, body: string): Promise<void> {
+async function sendViaEmailApi(recipient: string, subject: string, body: string, html?: string): Promise<void> {
   const baseUrl = env.EMAIL_API_BASE_URL.replace(/\/$/, "");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), env.EMAIL_API_TIMEOUT_MS);
@@ -164,7 +166,7 @@ async function sendViaEmailApi(recipient: string, subject: string, body: string)
     const response = await fetch(`${baseUrl}/sent_email`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ Body: textToHtml(body), Subject: subject, Recipient: recipient, Attachment: "", Importance: "High", Priority: "High" }),
+      body: JSON.stringify({ Body: html ?? textToHtml(body), Subject: subject, Recipient: recipient, Attachment: "", Importance: "High", Priority: "High" }),
       signal: controller.signal
     });
     if (!response.ok) throw new Error(`Email API responded with HTTP ${response.status}`);
@@ -192,7 +194,7 @@ function getSmtpTransporter() {
   return smtpTransporter;
 }
 
-async function sendViaSmtp(to: string[], subject: string, text: string): Promise<void> {
+async function sendViaSmtp(to: string[], subject: string, text: string, html?: string): Promise<void> {
   const mailer = getSmtpTransporter();
   if (!mailer || to.length === 0) return;
   await mailer.sendMail({
@@ -200,6 +202,7 @@ async function sendViaSmtp(to: string[], subject: string, text: string): Promise
     to: to.join(", "),
     subject,
     text,
+    ...(html ? { html } : {}),
     headers: {
       "Importance": "High",
       "X-Priority": "1",
@@ -233,6 +236,19 @@ async function sendMail(args: { to: string[]; subject: string; text: string }): 
   if (env.SMTP_ENABLED) {
     await sendViaSmtp(args.to, args.subject, args.text);
   }
+}
+
+// For people outside FlowDesk (e.g. Service Contracts customers): their own
+// brand in the header, no "Log in to FlowDesk" button, and none of
+// sendMail's SMS/push fan-out or email-off filtering (those look up FlowDesk
+// users). Throws when the mail service refuses, so callers can log it.
+export async function sendDirectMail(args: { to: string; subject: string; text: string; brand?: string; footerText?: string }): Promise<void> {
+  const subject = args.subject.replace(/\s+/g, " ").trim();
+  const html = textToHtml(args.text, { brand: args.brand, footerText: args.footerText });
+  const plain = args.text.split("\n").slice(2).join("\n").trim();
+  if (env.EMAIL_API_ENABLED) return sendViaEmailApi(args.to, subject, plain, html);
+  if (env.SMTP_ENABLED) return sendViaSmtp([args.to], subject, plain, html);
+  throw new Error("No email service is switched on");
 }
 
 // ─── Recipient helpers ────────────────────────────────────────────────────────

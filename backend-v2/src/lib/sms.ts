@@ -85,7 +85,7 @@ export function shortSms(text: string) {
   return t.length <= 160 ? t : t.slice(0, 159).trimEnd() + "…";
 }
 
-export async function sendSms(msisdn: string, msg: string, meta: { kind: string; userId?: string | null }): Promise<{ ok: boolean; response: string }> {
+export async function sendSms(msisdn: string, msg: string, meta: { kind: string; userId?: string | null; sender?: string | null }): Promise<{ ok: boolean; response: string }> {
   const s = await getSmsSettings();
   const to = normalizeMsisdn(msisdn);
   const text = shortSms(msg);
@@ -97,7 +97,7 @@ export async function sendSms(msisdn: string, msg: string, meta: { kind: string;
     const r = await fetch(s.url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sender: s.sender || "Flowdesk", msisdn: to, msg: text, usr: s.username, pwd: s.password }),
+      body: JSON.stringify({ sender: meta.sender?.trim() || s.sender || "Flowdesk", msisdn: to, msg: text, usr: s.username, pwd: s.password }),
       signal: AbortSignal.timeout(15_000)
     });
     response = (await r.text().catch(() => "")).slice(0, 300);

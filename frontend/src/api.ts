@@ -864,8 +864,14 @@ export const api = {
   setServiceContractApiKeyActive: (id: string, isActive: boolean) =>
     req(`/service-contracts/api-keys/${id}/active`, { method: "PATCH", body: JSON.stringify({ isActive }) }),
   serviceContractNotificationSettings: () => req("/service-contracts/notification-settings"),
-  updateServiceContractNotificationSettings: (data: { enabled: boolean; recipients: string; daysBefore: string }) =>
+  updateServiceContractNotificationSettings: (data: { enabled: boolean; recipients: string; config: any }) =>
     req("/service-contracts/notification-settings", { method: "PUT", body: JSON.stringify(data) }),
+  serviceContractReminderPreview: () => req("/service-contracts/notification-settings/preview"),
+  testServiceContractReminder: (config: any) =>
+    req("/service-contracts/notification-settings/test", { method: "POST", body: JSON.stringify({ config }) }),
+  renewServiceContract: (type: "individual" | "company", id: string, data: { startDate: string; durationMonths: number; note?: string }) =>
+    req(`/service-contracts/${type}/${id}/renew`, { method: "POST", body: JSON.stringify(data) }),
+  serviceContractHistory: (type: "individual" | "company", id: string) => req(`/service-contracts/${type}/${id}/history`),
 
   dataCleanupCategories: () => req("/admin/data-cleanup/categories"),
   dataCleanupWipe: (categories: string[]) =>

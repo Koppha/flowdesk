@@ -80,7 +80,10 @@ export const SYSTEM_SETTING_KEYS = {
   serviceContractsNotificationRecipients: "service_contracts_notification_recipients",
   // Comma-separated whole numbers - how many days before expiry_date to
   // send a reminder (e.g. "90,30,7,1,0" - 0 means "expires today").
-  serviceContractsNotificationDaysBefore: "service_contracts_notification_days_before"
+  serviceContractsNotificationDaysBefore: "service_contracts_notification_days_before",
+  // Monthly customer reminders (email + SMS to the contract holder, copy to
+  // the key account manager): JSON - channels, schedule and message texts.
+  serviceContractsReminderConfig: "service_contracts_reminder_config"
 } as const;
 
 export async function getStringSystemSetting(key: string, fallback: string | null = null) {
