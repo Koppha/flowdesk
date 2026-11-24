@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { aiFillPlacements, type AiPlacement, type LayoutItem } from "../shared/aiPdfFill";
+import { AiModelSelect, AiRunStatus, useAiFillRunner } from "./AiModelSelect";
 
 // "Fill with AI" for Quick Sign and Request Signature: type what should go
 // on the form, the AI says where each value goes, and the person ticks the
@@ -13,26 +14,27 @@ export default function AiFillBox({ getPdf, docKey, onApply, applyLabel = "Add t
   applyLabel?: string;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [busy, setBusy] = useState(false);
   const [applying, setApplying] = useState(false);
   const [found, setFound] = useState<Array<AiPlacement & { keep: boolean }> | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const cache = useRef<{ key: string; current: LayoutItem[] | null }>({ key: "", current: null });
 
-  async function ask() {
-    setBusy(true); setError(""); setNote(""); setFound(null);
-    try {
-      if (cache.current.key !== docKey) cache.current = { key: docKey, current: null };
-      const pdf = await getPdf();
-      const r = await aiFillPlacements(pdf, prompt, cache.current);
-      setFound(r.placements.map((p) => ({ ...p, keep: true })));
-      setNote(r.placements.length ? r.note : r.note || "The AI couldn't match anything to this form - say what goes next to which label.");
-    } catch (e: any) {
-      setError(e?.message || "The AI couldn't fill the form right now.");
-    } finally {
-      setBusy(false);
-    }
+  // The model to try first, and "try another" when one is slow or fails;
+  // a new answer replaces the tick list.
+  const ai = useAiFillRunner(async (model, signal) => {
+    if (cache.current.key !== docKey) cache.current = { key: docKey, current: null };
+    const pdf = await getPdf();
+    const r = await aiFillPlacements(pdf, prompt, cache.current, model, signal);
+    if (signal.aborted) return r;
+    setFound(r.placements.map((p) => ({ ...p, keep: true })));
+    setNote(r.placements.length ? r.note : r.note || "The AI couldn't match anything to this form - say what goes next to which label.");
+    return r;
+  });
+  const busy = ai.busy;
+  function ask() {
+    setError(""); setNote(""); setFound(null);
+    void ai.go();
   }
 
   async function apply() {
@@ -58,7 +60,8 @@ export default function AiFillBox({ getPdf, docKey, onApply, applyLabel = "Add t
       <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3}
         placeholder={"What should go on the form? e.g.\nName: my name, Date: today, Amount: M1,200"}
         style={{ font: "inherit", fontSize: 12.5, padding: "8px 10px", border: "1px solid var(--border)", borderRadius: 7, background: "var(--surface-soft)", color: "var(--text)", resize: "vertical", width: "100%", boxSizing: "border-box" }} />
-      <button type="button" onClick={() => void ask()} disabled={busy || applying || !prompt.trim()}
+      <AiModelSelect state={ai.model} disabled={busy} />
+      <button type="button" onClick={() => ask()} disabled={busy || applying || !prompt.trim()}
         style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "7px 12px", border: "none", borderRadius: 7, background: "#7c3aed", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600, opacity: busy || !prompt.trim() ? 0.6 : 1 }}>
         {busy ? <><Loader2 size={13} className="spin" /> Reading the form…</> : <><Sparkles size={13} /> Fill the form</>}
       </button>
@@ -77,6 +80,7 @@ export default function AiFillBox({ getPdf, docKey, onApply, applyLabel = "Add t
           </button>
         </div>
       )}
+      <AiRunStatus runner={ai} />
       {note && <div style={{ fontSize: 12, color: "var(--text)" }}>{note}</div>}
       {error && <div style={{ fontSize: 12, color: "#dc2626" }}>{error}</div>}
       <div style={{ fontSize: 11, color: "var(--muted)" }}>The form's text and your instruction go to the AI service set up for FlowDesk. Check every value.</div>

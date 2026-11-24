@@ -6,7 +6,7 @@ import { query } from "./db.js";
 import { logger, serializeError } from "./logger.js";
 import { buildOnboardingMessage } from "./onboardingTemplates.js";
 import { createEmailActionToken, buildEmailActionUrl } from "./emailActionTokens.js";
-import { sendPushToUser } from "./push.js";
+import { pushForEmail, sendPushToUser } from "./push.js";
 
 type Role = "MANAGER" | "HOD" | "EXCO" | "FINANCE" | "CEO" | "ADMIN";
 
@@ -215,6 +215,9 @@ async function sendMail(args: { to: string[]; subject: string; text: string }): 
   // (when switched on under Settings > SMS notifications). Sent first and on
   // its own, so it still goes out when the email service is down.
   void smsForEmail(args.to, args.subject);
+  // And as a push to FlowDesk Mobile (lib/push.ts) - also for people who
+  // switched email off, so it goes before that filter.
+  void pushForEmail(args.to, args.subject, args.text);
   // Recipients who switched email notifications off (FlowDesk Mobile > Profile).
   // A subject is one line: the email API rejects line breaks ("not in the form
   // required for a subject"), and some are built from multi-line user text

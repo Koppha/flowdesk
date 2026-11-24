@@ -39,9 +39,10 @@ export type AiPlacement = { pageNumber: number; xPct: number; yPct: number; text
 export function placeFill(item: LayoutItem, value: string, where?: string): AiPlacement {
   const clamp = (n: number) => Math.min(Math.max(n, 0), 1);
   let x: number, baseline: number;
-  let size = Math.min(Math.max(Math.round(item.height), 8), 14);
+  // At least 10 pt - readable on a printed form; resize in the list if needed.
+  let size = Math.min(Math.max(Math.round(item.height), 10), 14);
   if (item.field) {
-    size = Math.min(Math.max(Math.round(item.height * 0.6), 7), 12);
+    size = Math.min(Math.max(Math.round(item.height * 0.6), 9), 12);
     x = item.left + 3;
     baseline = item.baseline - item.height * 0.28;
   } else {
@@ -64,19 +65,24 @@ export function placeFill(item: LayoutItem, value: string, where?: string): AiPl
 
 // The whole round trip: read the PDF once (cached in `cache`), ask the AI,
 // return where each value goes plus the AI's note.
-export async function aiFillPlacements(pdf: any, prompt: string, cache: { current: LayoutItem[] | null }): Promise<{ placements: AiPlacement[]; note: string }> {
+// model: try this one first (Fill with AI's Model list); signal: stop waiting.
+export async function aiFillPlacements(
+  pdf: any, prompt: string, cache: { current: LayoutItem[] | null },
+  model?: { service: string; model: string } | null, signal?: AbortSignal
+): Promise<{ placements: AiPlacement[]; note: string; model: string; service: string; ms: number }> {
   if (!cache.current) cache.current = await readLayout(pdf);
   const layout = cache.current;
   if (!layout.length) throw new Error("This PDF has no readable text (it may be a scan), so the AI can't tell where things go - add the text yourself.");
   const { api } = await import("../api");
   const r = await api.pdfAiFill({
     prompt: prompt.trim(),
-    items: layout.map((i) => ({ id: i.id, page: i.page, text: i.text.slice(0, 120), x: Math.round((i.left / i.pageW) * 1000) / 10, y: Math.round(((i.baseline - i.height) / i.pageH) * 1000) / 10, ...(i.field ? { field: true } : {}) }))
-  });
+    items: layout.map((i) => ({ id: i.id, page: i.page, text: i.text.slice(0, 120), x: Math.round((i.left / i.pageW) * 1000) / 10, y: Math.round(((i.baseline - i.height) / i.pageH) * 1000) / 10, ...(i.field ? { field: true } : {}) })),
+    ...(model ? { model } : {})
+  }, signal);
   const byId = new Map(layout.map((i) => [i.id, i]));
   const placements = r.fills.flatMap((f) => {
     const item = byId.get(f.id);
     return item ? [placeFill(item, f.value, f.where)] : [];
   });
-  return { placements, note: r.note || "" };
+  return { placements, note: r.note || "", model: r.model, service: r.service, ms: r.ms };
 }

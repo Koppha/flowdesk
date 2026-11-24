@@ -173,6 +173,11 @@ export async function downloadBlob(fetcher: () => Promise<Blob>, filename: strin
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+export type PhonePromptConfig = {
+  enabled: boolean; title: string; message: string; updated_at: string | null; updated_by: string | null;
+  defaults: { enabled: boolean; title: string; message: string };
+};
+
 export const api = {
   login: (email: string, password: string) => req("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   // Two-step sign-in (backend lib/mfa.ts, auth/Mfa.tsx). login() may return { mfa, challenge, phoneApproval } instead of a session.
@@ -997,6 +1002,21 @@ export const api = {
   deleteStandbyFinanceCode: (id: string) => req(`/standby/finance-codes/${id}`, { method: "DELETE" }),
 
   mySignatures: () => req("/signatures/mine"),
+  // The "Add your phone number" pop-up: on/off and the admin's wording (Settings > Phone number prompt).
+  phonePromptConfig: () => req("/sms/prompt-config") as Promise<PhonePromptConfig>,
+  savePhonePromptConfig: (body: { enabled: boolean; title: string; message: string }) =>
+    req("/sms/prompt-config", { method: "PUT", body: JSON.stringify(body) }) as Promise<PhonePromptConfig>,
+  // Settings > Document storage (SharePoint) - completed Change Request PDFs (backend modules/sharepoint).
+  sharepointSettings: () => req("/sharepoint/settings"),
+  saveSharepointSettings: (body: any) => req("/sharepoint/settings", { method: "PUT", body: JSON.stringify(body) }),
+  sharepointConnect: (body: { redirectUri: string; returnTo: string }) => req("/sharepoint/connect", { method: "POST", body: JSON.stringify(body) }) as Promise<{ url: string }>,
+  sharepointDisconnect: () => req("/sharepoint/disconnect", { method: "POST" }),
+  sharepointTest: () => req("/sharepoint/test", { method: "POST" }),
+  sharepointRun: () => req("/sharepoint/run", { method: "POST" }),
+  sharepointArchive: (p: { q: string; status: string; page: number; pageSize: number }) =>
+    req(`/sharepoint/archive?${new URLSearchParams({ q: p.q, status: p.status, page: String(p.page), pageSize: String(p.pageSize) })}`),
+  sharepointArchiveFile: (id: string) => fetchBlob(`/sharepoint/archive/${id}/file`),
+  sharepointRetry: (ids: string[] | "failed") => req("/sharepoint/archive/retry", { method: "POST", body: JSON.stringify({ ids }) }),
   // Sign a Document > Signed by me / Sent for signing (paginated) and My performance.
   myDocuments: (p: { view: "signed" | "sent"; state: string; q: string; page: number; pageSize: number }) =>
     req(`/signatures/my-documents?${new URLSearchParams({ view: p.view, state: p.state, q: p.q, page: String(p.page), pageSize: String(p.pageSize) })}`),
@@ -1034,8 +1054,9 @@ export const api = {
 
   annotatePdf: (form: FormData) => postForBlob("/pdf-edit/annotate", form),
   // Sign a Document > Add text > Fill with AI: which label each value goes on.
-  pdfAiFill: (body: { prompt: string; items: { id: string; page: number; text: string; x: number; y: number; field?: boolean }[] }) =>
-    req("/pdf-edit/ai-fill", { method: "POST", body: JSON.stringify(body) }) as Promise<{ fills: { id: string; value: string; where?: "after" | "blank" | "below" | "inside" }[]; note: string; model: string }>,
+  pdfAiFill: (body: { prompt: string; items: { id: string; page: number; text: string; x: number; y: number; field?: boolean }[]; model?: { service: string; model: string } | null }, signal?: AbortSignal) =>
+    req("/pdf-edit/ai-fill", { method: "POST", body: JSON.stringify(body), signal }) as Promise<{ fills: { id: string; value: string; where?: "after" | "blank" | "below" | "inside" }[]; note: string; model: string; service: string; ms: number }>,
+  pdfAiModels: () => req("/pdf-edit/ai-models") as Promise<{ canChoose: boolean; models: { service: string; model: string; label: string }[] }>,
 
   // Help & Support chat (backend modules/support, under /mobile-app/support)
   supportMine: () => req("/mobile-app/support/me"),

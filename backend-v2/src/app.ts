@@ -57,6 +57,7 @@ import { searchRouter } from "./modules/search/search.routes.js";
 import { signaturesRouter, signatureVerifyRouter } from "./modules/signatures/signatures.routes.js";
 import { processPerformanceRouter } from "./modules/reporting/process-performance.routes.js";
 import { pdfEditRouter } from "./modules/pdf-edit/pdf-edit.routes.js";
+import { sharepointRouter, sharepointCallbackRouter } from "./modules/sharepoint/sharepoint.routes.js";
 
 export function createApp() {
   const app = express();
@@ -180,6 +181,10 @@ export function createApp() {
   app.use("/signatures", signaturesRouter);
   app.use("/reporting/process-performance", processPerformanceRouter);
   app.use("/pdf-edit", pdfEditRouter);
+  // Settings > Document storage: CR PDFs kept in FlowDesk and on SharePoint.
+  // The callback (Microsoft sign-in hand-back) has no session, so it comes first.
+  app.use("/sharepoint/callback", sharepointCallbackRouter);
+  app.use("/sharepoint", sharepointRouter);
 
   app.use(errorHandler);
   return app;

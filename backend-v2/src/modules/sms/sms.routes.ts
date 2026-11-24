@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { type AuthedRequest, requireAuth, requireRole } from "../../lib/auth.js";
 import { badRequest } from "../../lib/errors.js";
-import { PROMPT_EVENTS, getSmsSettings, normalizeMsisdn, promptReport, recordPromptEvent, saveSmsSettings, sendSms, smsStats } from "../../lib/sms.js";
+import { DEFAULT_PROMPT_CONFIG, PROMPT_EVENTS, getPromptConfig, getSmsSettings, savePromptConfig, normalizeMsisdn, promptReport, recordPromptEvent, saveSmsSettings, sendSms, smsStats } from "../../lib/sms.js";
 
 // Admin: SMS gateway settings, a test SMS, how many people can get SMS, and
 // the phone-number prompt report. Everyone: the prompt reports what they did.
@@ -16,6 +16,28 @@ smsRouter.post("/prompt-event", async (req: AuthedRequest, res, next) => {
     if (!parsed.success) throw badRequest("Invalid event");
     await recordPromptEvent(req.user!.userId, parsed.data.event);
     return res.json({ ok: true });
+  } catch (err) { return next(err); }
+});
+
+// The phone-number pop-up's switch and wording - everyone reads it (the
+// pop-up needs it), only admins change it.
+smsRouter.get("/prompt-config", async (_req, res, next) => {
+  try {
+    const c = await getPromptConfig();
+    return res.json({ enabled: c.enabled, title: c.title, message: c.message, updated_at: c.updated_at ?? null, updated_by: c.updated_by ?? null, defaults: DEFAULT_PROMPT_CONFIG });
+  } catch (err) { return next(err); }
+});
+smsRouter.put("/prompt-config", admin, async (req: AuthedRequest, res, next) => {
+  try {
+    const parsed = z.object({
+      enabled: z.boolean(),
+      title: z.string().trim().min(1, "Write a title").max(80),
+      message: z.string().trim().min(1, "Write the message").max(600)
+    }).safeParse(req.body);
+    if (!parsed.success) throw badRequest(parsed.error.issues[0]?.message || "Invalid prompt settings");
+    const by = req.user!.fullName || req.user!.userId;
+    const c = await savePromptConfig(parsed.data, by);
+    return res.json({ enabled: c.enabled, title: c.title, message: c.message, updated_at: c.updated_at, updated_by: c.updated_by, defaults: DEFAULT_PROMPT_CONFIG });
   } catch (err) { return next(err); }
 });
 

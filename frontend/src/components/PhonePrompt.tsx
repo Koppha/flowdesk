@@ -15,7 +15,8 @@ function report(event: "SHOWN" | "SAVED" | "LATER") {
 // Asks everyone with no phone number on their profile to add one, so FlowDesk
 // notifications can reach them by SMS (e.g. while Outlook is down). It shows
 // at every login; "Later" only hides it until the next login. It stops once a
-// number is saved.
+// number is saved. An admin switches it on or off and writes its title and
+// message (Settings > Phone number prompt, GET /sms/prompt-config).
 
 const SNOOZE_KEY = "fd.phonePrompt.snoozedFor";
 const loginStamp = () => (getToken() || "").slice(-24);
@@ -37,13 +38,21 @@ export default function PhonePrompt({ profile, onSaved }: { profile: { id?: stri
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
+  // Nothing shows until the admin's switch and wording are known.
+  const [config, setConfig] = useState<{ enabled: boolean; title: string; message: string } | null>(null);
+  useEffect(() => {
+    if (!profile?.id) return;
+    let live = true;
+    api.phonePromptConfig().then((c) => live && setConfig(c)).catch(() => live && setConfig(null));
+    return () => { live = false; };
+  }, [profile?.id]);
 
   // Right after sign-in the profile is the login response's cut-down user,
   // which has no phone field at all - wait for the full profile (GET /me
   // always includes phone, null when empty) instead of flashing the prompt
   // at people who already have a number.
   const phoneKnown = !!profile && "phone" in profile;
-  const showing = !!profile?.id && phoneKnown && !hidden && !(profile?.phone && profile.phone.trim()) && !done;
+  const showing = !!profile?.id && phoneKnown && !!config?.enabled && !hidden && !(profile?.phone && profile.phone.trim()) && !done;
   // Counted once per login.
   useEffect(() => {
     if (!showing) return;
@@ -55,7 +64,7 @@ export default function PhonePrompt({ profile, onSaved }: { profile: { id?: stri
     report("SHOWN");
   }, [showing]);
 
-  if (!profile?.id || !phoneKnown || hidden || (profile.phone && profile.phone.trim() && !done)) return null;
+  if (!profile?.id || !phoneKnown || !config?.enabled || hidden || (profile.phone && profile.phone.trim() && !done)) return null;
 
   async function save() {
     const n = lesothoMobile(value);
@@ -87,11 +96,11 @@ export default function PhonePrompt({ profile, onSaved }: { profile: { id?: stri
               {done ? <MessageSquare size={22} /> : <Smartphone size={22} />}
             </span>
             <div>
-              <h3 id="phone-prompt-title" className="ep-modal-title">{done ? "You're all set" : "Add your phone number"}</h3>
-              <p className="ep-modal-sub" style={{ marginTop: 4 }}>
+              <h3 id="phone-prompt-title" className="ep-modal-title">{done ? "You're all set" : config.title}</h3>
+              <p className="ep-modal-sub" style={{ marginTop: 4, whiteSpace: "pre-line" }}>
                 {done
                   ? "FlowDesk notifications will now also reach you by SMS."
-                  : "Outlook email is having an outage. Add your mobile number so FlowDesk can send you your approvals and updates by SMS."}
+                  : config.message}
               </p>
             </div>
           </div>

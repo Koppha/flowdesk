@@ -6,11 +6,12 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfjsWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { api, getUserFromToken, downloadBlob } from "./api";
 import AiFillBox from "./components/AiFillBox";
+import PdfTextEditor from "./PdfTextEditor";
 import { confirmAction } from "./alerts";
 import Swal from "sweetalert2";
 import { ApproverCombobox, type DirectoryUser } from "./shared/ApproverCombobox";
 import { Field, fieldStyle, labelStyle, SignatureCanvas } from "./SignDocument";
-import { Upload, FilePlus2, FolderOpen, ChevronLeft, ChevronRight, MousePointerClick, Share2, CheckCircle2, Users, Plus, Trash2, ArrowUp, ArrowDown, XCircle, Clock3, Ban, Download, ZoomIn, ZoomOut, Maximize2, Minimize2, PenLine, Type, SquareCheck, Undo2 } from "lucide-react";
+import { Upload, FilePlus2, FolderOpen, ChevronLeft, ChevronRight, MousePointerClick, Share2, CheckCircle2, Users, Plus, Trash2, ArrowUp, ArrowDown, XCircle, Clock3, Ban, Download, ZoomIn, ZoomOut, Maximize2, Minimize2, PenLine, Type, SquareCheck, Undo2, Eye, Sparkles, X } from "lucide-react";
 
 // Measures typed text the way it's stamped (Helvetica) so the on-page box
 // is exactly as wide as the text will be.
@@ -96,6 +97,11 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
   // the first, and after sending it moves on to the next.
   const [newFiles, setNewFiles] = useState<File[]>([]);
   const newFile = newFiles[0] ?? null;
+  // Preview the PDF before sending, and add text to it (by hand or Fill with
+  // AI) - the edited copy replaces the attached file. edited = text pieces
+  // added to the current file, shown next to it.
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [edited, setEdited] = useState<{ file: File; added: number } | null>(null);
   // "Sent ..." note shown on the form after a request goes out.
   const [sentNote, setSentNote] = useState<{ id: string; text: string } | null>(null);
   const [creating, setCreating] = useState(false);
@@ -773,6 +779,29 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
 
   return (
     <div>
+      {previewOpen && newFile && (
+        <div role="dialog" aria-label="Preview and add text" onClick={(e) => { if (e.target === e.currentTarget) setPreviewOpen(false); }}
+          style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(15, 23, 42, 0.55)", display: "flex", alignItems: "flex-start", justifyContent: "center", padding: "3vh 2vw", overflow: "auto" }}>
+          <div style={{ width: "min(1400px, 96vw)", background: "var(--surface, #fff)", borderRadius: 12, padding: 18, boxShadow: "0 20px 50px rgba(0,0,0,.3)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
+              <Eye size={16} color="#5b21b6" />
+              <div style={{ fontWeight: 700, fontSize: 15, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Preview &amp; add text — {newFile.name}</div>
+              <button type="button" aria-label="Close preview" onClick={() => setPreviewOpen(false)} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--muted)", display: "flex" }}><X size={18} /></button>
+            </div>
+            <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 12 }}>
+              Check the document before it goes out. Click the page to type text, or tell the AI what to fill in. Nothing is sent until you press Start.
+            </div>
+            <PdfTextEditor initialFile={newFile} onCancel={() => setPreviewOpen(false)}
+              onApply={(file, added) => {
+                if (added > 0) {
+                  setNewFiles((all) => [file, ...all.slice(1)]);
+                  setEdited((prev) => ({ file, added: (prev?.file === newFile ? prev.added : 0) + added }));
+                }
+                setPreviewOpen(false);
+              }} />
+          </div>
+        </div>
+      )}
       {!docId ? (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
           <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, padding: 20 }}>
@@ -800,6 +829,19 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4, fontSize: 11.5, color: "var(--muted)" }}>
                     <span>{newFiles.length > 1 ? "Click above to add more PDFs." : "Click above to add more PDFs - each is sent as its own request."}</span>
                     <button type="button" onClick={() => removeQueuedFile(0)} style={{ border: "none", background: "none", color: "#dc2626", cursor: "pointer", fontSize: 11.5, padding: 0 }}>Remove this PDF</button>
+                  </div>
+                )}
+                {newFile && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                    <button type="button" onClick={() => setPreviewOpen(true)}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 12px", borderRadius: 7, border: "1px solid #c4b5fd", background: "#f5f3ff", color: "#5b21b6", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                      <Eye size={13} /> Preview &amp; add text <Sparkles size={12} /> AI
+                    </button>
+                    {edited?.file === newFile && (
+                      <span style={{ fontSize: 11.5, color: "#065f46" }}>
+                        <CheckCircle2 size={12} style={{ verticalAlign: -2 }} /> {edited.added} piece{edited.added === 1 ? "" : "s"} of text added - this edited copy is what gets sent
+                      </span>
+                    )}
                   </div>
                 )}
                 {newFiles.length > 1 && (

@@ -217,3 +217,30 @@ export async function promptReport() {
     people
   };
 }
+
+
+// The "Add your phone number" pop-up (frontend components/PhonePrompt.tsx):
+// an admin switches it on or off and writes its title and message (Settings >
+// Phone number prompt). Until an admin saves something it shows, with the
+// wording it always had.
+const PROMPT_CONFIG_KEY = "phone_prompt_config";
+export const DEFAULT_PROMPT_CONFIG = {
+  enabled: true,
+  title: "Add your phone number",
+  message: "Outlook email is having an outage. Add your mobile number so FlowDesk can send you your approvals and updates by SMS."
+};
+export type PromptConfig = typeof DEFAULT_PROMPT_CONFIG & { updated_at?: string | null; updated_by?: string | null };
+
+export async function getPromptConfig(): Promise<PromptConfig> {
+  const row = (await query<{ value: string | null }>(`SELECT value FROM system_state WHERE key = $1`, [PROMPT_CONFIG_KEY]))[0];
+  try { return { ...DEFAULT_PROMPT_CONFIG, ...(row?.value ? JSON.parse(row.value) : {}) }; } catch { return { ...DEFAULT_PROMPT_CONFIG }; }
+}
+
+export async function savePromptConfig(p: { enabled: boolean; title: string; message: string }, byName: string) {
+  const next: PromptConfig = { ...p, updated_at: new Date().toISOString(), updated_by: byName };
+  await query(
+    `INSERT INTO system_state (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [PROMPT_CONFIG_KEY, JSON.stringify(next)]
+  );
+  return next;
+}

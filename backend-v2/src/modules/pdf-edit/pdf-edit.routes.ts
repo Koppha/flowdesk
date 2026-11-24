@@ -1,3 +1,4 @@
+import { logger } from "../../lib/logger.js";
 import { Router } from "express";
 import fs from "fs";
 import path from "path";
@@ -5,6 +6,7 @@ import multer from "multer";
 import { z } from "zod";
 import { type AuthedRequest, requireAuth, requireFeatureAccess } from "../../lib/auth.js";
 import { AI_COWRITER_FEATURE, AI_COWRITER_ROLES, aiComplete } from "../../lib/aiCowriter.js";
+import { AI_SERVICES, loadAiConfig, modelChoices } from "../ai/ai-settings.js";
 import { query } from "../../lib/db.js";
 import { badRequest } from "../../lib/errors.js";
 import { sanitizeUploadFilename, fileExtensionFilter } from "../../lib/uploads.js";
@@ -79,7 +81,21 @@ const AiFillSchema = z.object({
     x: z.number().min(0).max(100),
     y: z.number().min(0).max(100),
     field: z.boolean().optional()
-  })).min(1).max(1500)
+  })).min(1).max(1500),
+  // The model to try first for this request (from GET /ai-models); the
+  // others stay as fallbacks. Omitted = automatic.
+  model: z.object({ service: z.enum(AI_SERVICES), model: z.string().trim().min(1).max(120) }).nullable().optional()
+});
+
+// The models a person may pick for Fill with AI - the admin's list, when the
+// admin lets people choose (Settings > AI Assistant).
+pdfEditRouter.get("/ai-models", requireFeatureAccess(AI_COWRITER_FEATURE, AI_COWRITER_ROLES), async (_req, res, next) => {
+  try {
+    const cfg = await loadAiConfig();
+    return res.json({ canChoose: !!cfg.settings.user_choice, models: cfg.settings.user_choice ? modelChoices(cfg) : [] });
+  } catch (err) {
+    return next(err);
+  }
 });
 const AiFillAnswer = z.object({
   fills: z.array(z.object({ id: z.string(), value: z.string().max(500), where: z.enum(["after", "blank", "below", "inside"]).optional() })).max(200),
@@ -102,7 +118,8 @@ pdfEditRouter.post("/ai-fill", requireFeatureAccess(AI_COWRITER_FEATURE, AI_COWR
       "Decide which value goes on which label or blank line. Answer with JSON only, no other text:",
       '{"fills":[{"id":"<item id>","value":"<text to write>","where":"after|blank|below|inside"}],"note":"<one short sentence about anything you could not place, or empty>"}',
       "where: \"after\" = right after a label such as \"Name:\"; \"blank\" = on the blank line (underscores or dots) inside or after the item; \"below\" = under a heading or box title; \"inside\" = into a [fillable box].",
-      "Rules: use only values from the instruction, or from the signed-in person's details below when the instruction asks for their own details, or today's date when asked. Never invent values (ID numbers, amounts, addresses, signatures). Write the actual value, never a placeholder such as \"my name\" or \"today\" - e.g. the person\'s real name from their details below. Pick the item id of the label (or its blank line / fillable box) on the right page. One fill per field. Write dates as dd Month yyyy unless the instruction says otherwise."
+      "Rules: use only values from the instruction, or from the signed-in person's details below when the instruction asks for their own details, or today's date when asked. Never invent values (ID numbers, amounts, addresses, signatures). Write the actual value, never a placeholder such as \"my name\" or \"today\" - e.g. the person\'s real name from their details below. Pick the item id of the label (or its blank line / fillable box) on the right page. One fill per field. Write dates as dd Month yyyy unless the instruction says otherwise.",
+      "Fill ONLY the fields the instruction gives a value for (or asks for, like \"my name\" or \"today\"). Leave every other field out - do not fill fields just because you know the person's details. If the same label appears several times (e.g. \"Print Name\" in several sections), fill only the first one, unless the instruction names the section or says all of them. An empty fills list is a correct answer when nothing matches."
     ].join("\n");
     const user = [
       `Signed-in person: ${me?.full_name || "-"}; title ${me?.title || "-"}; division ${me?.department || "-"}; employee no ${me?.employee_no || "-"}; email ${me?.email || "-"}; phone ${me?.phone || "-"}. Today is ${today}.`,
@@ -113,7 +130,15 @@ pdfEditRouter.post("/ai-fill", requireFeatureAccess(AI_COWRITER_FEATURE, AI_COWR
       "Form text items:",
       layout
     ].join("\n");
-    const answer = await aiComplete(req.user!.userId, system, user, 3000, 45_000);
+    let pick = null as { service: (typeof AI_SERVICES)[number]; model: string } | null;
+    if (parsed.data.model) {
+      const cfg = await loadAiConfig();
+      const m = parsed.data.model;
+      if (cfg.settings.user_choice && modelChoices(cfg).some((c) => c.service === m.service && c.model === m.model)) pick = m;
+    }
+    const started = Date.now();
+    const answer = await aiComplete(req.user!.userId, system, user, 3000, 30_000, { totalMs: 50_000, localLast: true, quickReasoning: true, pick });
+    const ms = Date.now() - started;
     const raw = answer.text.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
     let json: unknown = null;
     try { json = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)); } catch { /* handled below */ }
@@ -126,13 +151,28 @@ pdfEditRouter.post("/ai-fill", requireFeatureAccess(AI_COWRITER_FEATURE, AI_COWR
       "my department": me?.department, "my division": me?.department, "my title": me?.title, "my email": me?.email, "my phone": me?.phone,
       "today": today, "today's date": today, "todays date": today
     };
+    // Every word of a value must come from the instruction, the person's own
+    // details or today's date - anything else the AI made up is dropped.
+    const words = (t: string | null | undefined) => (String(t || "").toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+    const allowed = new Set([
+      ...words(parsed.data.prompt), ...words(today),
+      ...Object.values(own).flatMap((v) => words(v)),
+      "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"
+    ]);
+    let dropped = 0;
     const fills = out.data.fills
       .map((f) => {
         const key = f.value.trim().toLowerCase().replace(/[.\s]+$/, "");
         return key in own && own[key] ? { ...f, value: String(own[key]) } : f;
       })
-      .filter((f) => known.has(f.id) && f.value.trim() && !(f.value.trim().toLowerCase() in own));
-    return res.json({ fills, note: out.data.note || "", model: answer.model });
+      .filter((f) => known.has(f.id) && f.value.trim() && !(f.value.trim().toLowerCase() in own))
+      .filter((f) => {
+        const ok = words(f.value).every((w) => allowed.has(w) || /^\d{1,2}$/.test(w));
+        if (!ok) dropped++;
+        return ok;
+      });
+    if (dropped) logger.info("ai_fill_values_dropped", { dropped, kept: fills.length, model: answer.model });
+    return res.json({ fills, note: out.data.note || "", model: answer.model, service: answer.service, ms });
   } catch (err) {
     return next(err);
   }

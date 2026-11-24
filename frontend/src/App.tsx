@@ -52,7 +52,9 @@ import BrsAdmin from "./BrsAdmin";
 import SignDocument from "./SignDocument";
 import PhonePrompt from "./components/PhonePrompt";
 import SmsSettingsCard from "./components/SmsSettingsCard";
+import SharePointStorageCard, { cameBackFromSharePoint } from "./components/SharePointStorageCard";
 import PhonePromptReport from "./components/PhonePromptReport";
+import PhonePromptSettings from "./components/PhonePromptSettings";
 import EmailActionConfirm from "./EmailActionConfirm";
 import GuidedTour, { type TourStep } from "./GuidedTour";
 import CeoManagement from "./CeoManagement";
@@ -581,6 +583,8 @@ export default function App() {
   const [loginLoading, setLoginLoading] = useState(false);
   const [profile, setProfile] = useState<any>(null);
   const [smsAccordionOpen, setSmsAccordionOpen] = useState(false);
+  // Opens by itself when Microsoft's sign-in sends the admin back (?sharepoint=).
+  const [sharepointAccordionOpen, setSharepointAccordionOpen] = useState(cameBackFromSharePoint);
   const [phonePromptAccordionOpen, setPhonePromptAccordionOpen] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileName, setProfileName] = useState("");
@@ -820,7 +824,8 @@ export default function App() {
   // SignDocument.tsx's own mount effect (which reads the same param) can
   // pick it up immediately.
   const [page, setRawPage] = useState<AppPage>(() => (
-    new URLSearchParams(window.location.search).get("signDoc") ? "SIGNATURES" : "HOME"
+    new URLSearchParams(window.location.search).get("signDoc") ? "SIGNATURES"
+      : cameBackFromSharePoint ? "SETTINGS" : "HOME"
   ));
   // Set when the Inbox hands off an Overtime/Standby item to that module's
   // own detail screen (see Inbox.tsx's onNavigateToModule) — consumed once by
@@ -9531,12 +9536,23 @@ export default function App() {
 
               {isAdminRole && (
                 <SettingsAccordion
+                  title="Document storage (SharePoint)"
+                  subtitle="A fixed copy of every completed Change Request PDF - kept in FlowDesk and uploaded to SharePoint."
+                  open={sharepointAccordionOpen}
+                  onToggle={() => setSharepointAccordionOpen((current) => !current)}
+                >
+                  <SharePointStorageCard />
+                </SettingsAccordion>
+              )}
+
+              {isAdminRole && (
+                <SettingsAccordion
                   title="Phone number prompt"
-                  subtitle="Who got the ‘add your phone number’ prompt, who added their number, and who hasn't yet."
+                  subtitle="Switch the ‘add your phone number’ pop-up on or off, write its message, and see who added their number."
                   open={phonePromptAccordionOpen}
                   onToggle={() => setPhonePromptAccordionOpen((current) => !current)}
                 >
-                  {phonePromptAccordionOpen && <PhonePromptReport />}
+                  {phonePromptAccordionOpen && <><PhonePromptSettings /><PhonePromptReport /></>}
                 </SettingsAccordion>
               )}
 

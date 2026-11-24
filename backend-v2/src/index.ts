@@ -12,6 +12,7 @@ import { reassignAllPendingApprovals } from "./lib/approvalReassignment.js";
 import { sendCollectionReminders } from "./modules/it-provisioning/it-provisioning.service.js";
 import { runMaintenanceAutoClose } from "./modules/maintenance/maintenance.service.js";
 import { runClearanceReminderCycle } from "./modules/ai/clearance-reminders.js";
+import { runArchiveCycle } from "./modules/sharepoint/sharepoint.service.js";
 
 await bootstrapSystem();
 
@@ -57,6 +58,12 @@ async function runClearanceReminders() {
 }
 setTimeout(() => void runClearanceReminders(), 60_000);
 setInterval(() => void runClearanceReminders(), 60 * 60 * 1000);
+
+// Change Requests: a fixed copy of the PDF when a CR is completed, kept in
+// FlowDesk and uploaded to SharePoint when that's set up (Settings >
+// Document storage). Every 5 minutes; safe to run on both PROD servers.
+setTimeout(() => void runArchiveCycle(), 90_000);
+setInterval(() => void runArchiveCycle(), 5 * 60 * 1000);
 
 // Automatic sweep disabled per explicit request (stopped 2026-09-07) - was:
 // run once at startup then every 24h, re-checking every pending advance/

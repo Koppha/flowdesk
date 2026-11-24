@@ -18,6 +18,7 @@ import { ensureChangeCollabSchema } from "../modules/custom-requests/change-coll
 import { ensureRaidSchema } from "../modules/raid/raid.service.js";
 import { ensureMaintenanceSchema } from "../modules/maintenance/maintenance.service.js";
 import { backfillUploadsToStore, ensureFileStoreSchema } from "../lib/fileStore.js";
+import { ensureArchiveSchema } from "../modules/sharepoint/sharepoint.service.js";
 import { ensureApprovalChangeSchema } from "../lib/approvalChanges.js";
 import { ensureReportingViewsSchema } from "../modules/reporting/reporting.schema.js";
 import { ensureSignaturesSchema } from "../modules/signatures/signatures.schema.js";
@@ -50,6 +51,7 @@ export async function bootstrapSystem() {
   // Uploaded files are also kept in the shared database (lib/fileStore.ts);
   // copy whatever this server already has, without holding up startup.
   await ensureFileStoreSchema();
+  await ensureArchiveSchema();
   await ensureApprovalChangeSchema();
   void backfillUploadsToStore();
   await seedBrsApprovalRequestType();

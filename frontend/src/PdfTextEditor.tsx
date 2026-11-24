@@ -5,6 +5,7 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfjsWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { api, downloadBlob } from "./api";
 import { type LayoutItem, aiFillPlacements } from "./shared/aiPdfFill";
+import { AiModelSelect, AiRunStatus, useAiFillRunner } from "./components/AiModelSelect";
 import { Field, fieldStyle, labelStyle } from "./SignDocument";
 import { Upload, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Type, Trash2, Download, MousePointerClick, Undo2, Maximize2, Minimize2, Sparkles, Loader2 } from "lucide-react";
 
@@ -26,8 +27,17 @@ type TextAnnotation = {
 };
 
 const COLORS = ["#111827", "#dc2626", "#1d4ed8", "#059669", "#ea580c"];
+const sizeBtn: React.CSSProperties = { minWidth: 24, height: 22, padding: "0 5px", border: "1px solid var(--border)", borderRadius: 5, background: "var(--surface-soft)", color: "var(--text)", cursor: "pointer", fontSize: 11, fontWeight: 700, lineHeight: 1 };
 
-export default function PdfTextEditor() {
+// Embedded use (Request Signature, before sending): initialFile opens that
+// PDF straight away, and onApply hands back the PDF with the text written
+// in (or the same file, if nothing was added) instead of downloading it.
+export default function PdfTextEditor({ initialFile, onApply, onCancel, applyLabel = "Use this version" }: {
+  initialFile?: File | null;
+  onApply?: (edited: File, added: number) => void | Promise<void>;
+  onCancel?: () => void;
+  applyLabel?: string;
+} = {}) {
   const [file, setFile] = useState<File | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -36,6 +46,9 @@ export default function PdfTextEditor() {
   const [pageNum, setPageNum] = useState(1);
   const [numPages, setNumPages] = useState(1);
   const [zoom, setZoom] = useState(1);
+  // Screen pixels per PDF point for the page on screen - text sizes are in
+  // points (as printed), so the preview scales them to match the PDF.
+  const [pxPerPt, setPxPerPt] = useState(1);
   const [busy, setBusy] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -66,28 +79,31 @@ export default function PdfTextEditor() {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
   const [aiPrompt, setAiPrompt] = useState("");
-  const [aiBusy, setAiBusy] = useState(false);
   const [aiNote, setAiNote] = useState("");
   const layoutRef = useRef<LayoutItem[] | null>(null);
-
-  async function fillWithAi() {
+  // The model to try first, and "try another" when one is slow or fails.
+  const lastAiBatch = useRef<string[]>([]);
+  const ai = useAiFillRunner(async (model, signal, retry) => {
     const pdf = pdfDocRef.current;
-    if (!pdf || !aiPrompt.trim()) return;
-    setAiBusy(true); setAiNote(""); setError("");
-    try {
-      const { placements, note } = await aiFillPlacements(pdf, aiPrompt, layoutRef);
-      const r = { note };
+    const res = await aiFillPlacements(pdf, aiPrompt, layoutRef, model, signal);
+    if (signal.aborted) return res;
+    const { placements, note } = res;
+    const r = { note };
       const added = placements.map((pl) => ({ id: `ai-${Date.now()}-${Math.random()}`, color: COLORS[0], ...pl }));
-      setAnnotations((prev) => [...prev, ...added]);
+      const replace = retry ? new Set(lastAiBatch.current) : new Set<string>();
+      lastAiBatch.current = added.map((a) => a.id);
+      setAnnotations((prev) => [...prev.filter((a) => !replace.has(a.id)), ...added]);
       setAiNote(added.length
         ? `Filled ${added.length} place${added.length === 1 ? "" : "s"} - check each one on the page${r.note ? `. ${r.note}` : "."}`
         : r.note || "The AI couldn't match anything to this form - say what goes next to which label.");
       if (added.length && added[0].pageNumber !== pageNum) await goToPage(added[0].pageNumber);
-    } catch (e: any) {
-      setError(e?.message || "The AI couldn't fill the form right now.");
-    } finally {
-      setAiBusy(false);
-    }
+    return res;
+  });
+  const aiBusy = ai.busy;
+  function fillWithAi() {
+    if (!pdfDocRef.current || !aiPrompt.trim()) return;
+    setAiNote(""); setError("");
+    void ai.go();
   }
 
   async function renderPage(pdf: any, page: number, zoomOverride?: number) {
@@ -101,6 +117,7 @@ export default function PdfTextEditor() {
     // Also pins the canvas's CSS box to its pixel size (click math needs it),
     // and stops any drawing still running - overlapping renders flip the page.
     if (!(await renderPdfPage(pdfPage, canvas, viewport, renderTaskRef))) return;
+    setPxPerPt(viewport.scale);
     setPageNum(page);
   }
 
@@ -164,6 +181,22 @@ export default function PdfTextEditor() {
     setDraftText("");
   }
 
+  // Text size, in points as printed: one piece, or everything at once.
+  // The text keeps its baseline (stays on its line): the top moves up as it grows.
+  const clampSize = (n: number) => Math.min(48, Math.max(6, n));
+  function resized(a: TextAnnotation, delta: number): TextAnnotation {
+    const size = clampSize(a.fontSize + delta);
+    const pageHeightPt = (canvasRef.current?.getBoundingClientRect().height || 0) / (pxPerPt || 1);
+    const yPct = pageHeightPt ? Math.min(Math.max(a.yPct - (size - a.fontSize) / pageHeightPt, 0), 1) : a.yPct;
+    return { ...a, fontSize: size, yPct };
+  }
+  function resizeAnnotation(id: string, delta: number) {
+    setAnnotations((prev) => prev.map((a) => (a.id === id ? resized(a, delta) : a)));
+  }
+  function resizeAll(delta: number) {
+    setAnnotations((prev) => prev.map((a) => resized(a, delta)));
+  }
+
   function removeAnnotation(id: string) {
     setAnnotations((prev) => prev.filter((a) => a.id !== id));
   }
@@ -190,6 +223,30 @@ export default function PdfTextEditor() {
       setError(e.message || "Failed to save the edited PDF.");
     } finally {
       setDownloading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (initialFile) void handleFile(initialFile);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile]);
+
+  const [applying, setApplying] = useState(false);
+  async function handleApply() {
+    if (!file || !onApply) return;
+    setError("");
+    setApplying(true);
+    try {
+      if (annotations.length === 0) { await onApply(file, 0); return; }
+      const form = new FormData();
+      form.append("file", file);
+      form.append("annotations", JSON.stringify(annotations.map(({ id, ...a }) => a)));
+      const blob = await api.annotatePdf(form);
+      await onApply(new File([blob], file.name, { type: "application/pdf" }), annotations.length);
+    } catch (e: any) {
+      setError(e.message || "Couldn't write the text into the PDF.");
+    } finally {
+      setApplying(false);
     }
   }
 
@@ -236,7 +293,7 @@ export default function PdfTextEditor() {
               <div style={{ position: "relative", alignSelf: "flex-start" }}>
                 <canvas ref={canvasRef} onClick={handleCanvasClick} style={{ cursor: "text", display: "block" }} />
                 {pageAnnotations.map((a) => (
-                  <div key={a.id} style={{ position: "absolute", left: `${a.xPct * 100}%`, top: `${a.yPct * 100}%`, fontSize: a.fontSize, color: a.color, fontFamily: "Helvetica, Arial, sans-serif", whiteSpace: "pre", pointerEvents: "none", lineHeight: 1.25 }}>
+                  <div key={a.id} style={{ position: "absolute", left: `${a.xPct * 100}%`, top: `${a.yPct * 100}%`, fontSize: a.fontSize * pxPerPt, color: a.color, fontFamily: "Helvetica, Arial, sans-serif", whiteSpace: "pre", pointerEvents: "none", lineHeight: 1.25 }}>
                     {a.text}
                   </div>
                 ))}
@@ -250,7 +307,12 @@ export default function PdfTextEditor() {
               <div style={{ marginTop: 14 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
                   <div style={{ fontWeight: 600, fontSize: 12, color: "var(--text)" }}>Text added ({annotations.length})</div>
-                  <div style={{ display: "flex", gap: 10 }}>
+                  <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--muted)" }}>
+                      All text
+                      <button type="button" title="Make all text smaller" onClick={() => resizeAll(-1)} style={sizeBtn}>A−</button>
+                      <button type="button" title="Make all text bigger" onClick={() => resizeAll(1)} style={sizeBtn}>A+</button>
+                    </span>
                     <button onClick={undoLastAnnotation} style={{ display: "flex", alignItems: "center", gap: 4, border: "none", background: "none", color: "#1d4ed8", cursor: "pointer", fontSize: 11, fontWeight: 600, padding: 0 }}>
                       <Undo2 size={12} /> Undo
                     </button>
@@ -264,6 +326,11 @@ export default function PdfTextEditor() {
                     <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--muted)" }}>
                       <span style={{ width: 10, height: 10, borderRadius: "50%", background: a.color, flexShrink: 0 }} />
                       <span style={{ flex: 1 }}>"{a.text}" — page {a.pageNumber}</span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <button type="button" title="Smaller" aria-label={`Make "${a.text}" smaller`} onClick={() => resizeAnnotation(a.id, -1)} disabled={a.fontSize <= 6} style={sizeBtn}>−</button>
+                        <span style={{ minWidth: 34, textAlign: "center", color: "var(--text)" }}>{a.fontSize} pt</span>
+                        <button type="button" title="Bigger" aria-label={`Make "${a.text}" bigger`} onClick={() => resizeAnnotation(a.id, 1)} disabled={a.fontSize >= 48} style={sizeBtn}>+</button>
+                      </span>
                       <button onClick={() => removeAnnotation(a.id)} style={{ border: "none", background: "none", color: "#dc2626", cursor: "pointer", display: "flex" }}><Trash2 size={13} /></button>
                     </div>
                   ))}
@@ -279,7 +346,7 @@ export default function PdfTextEditor() {
                 <Field label="Text">
                   <textarea autoFocus style={{ ...fieldStyle, minHeight: 60, resize: "vertical" }} value={draftText} onChange={(e) => setDraftText(e.target.value)} placeholder="Type here…" />
                 </Field>
-                <Field label="Size">
+                <Field label={`Size (${draftSize} pt)`}>
                   <input type="range" min={8} max={36} step={1} value={draftSize} onChange={(e) => setDraftSize(Number(e.target.value))} />
                 </Field>
                 <div>
@@ -305,24 +372,36 @@ export default function PdfTextEditor() {
                 <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 13 }}><Sparkles size={14} color="#7c3aed" /> Fill with AI</div>
                 <textarea style={{ ...fieldStyle, minHeight: 90, resize: "vertical" }} value={aiPrompt} onChange={(e) => setAiPrompt(e.target.value)}
                   placeholder={"What should go on the form? e.g.\nName: my name, Date: today, Department: IT, Amount: M1,200, Reason: laptop repair"} />
-                <button onClick={() => void fillWithAi()} disabled={aiBusy || !aiPrompt.trim()}
+                <AiModelSelect state={ai.model} disabled={aiBusy} />
+                <button onClick={() => fillWithAi()} disabled={aiBusy || !aiPrompt.trim()}
                   style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "8px 12px", border: "none", borderRadius: 7, background: "#7c3aed", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600, opacity: aiBusy || !aiPrompt.trim() ? 0.6 : 1 }}>
                   {aiBusy ? <><Loader2 size={13} className="spin" /> Filling…</> : <><Sparkles size={13} /> Fill the form</>}
                 </button>
+                <AiRunStatus runner={ai} />
                 {aiNote && <div style={{ fontSize: 12, color: "var(--text)", background: "var(--surface-soft)", border: "1px solid var(--border)", borderRadius: 7, padding: "8px 10px" }}>{aiNote}</div>}
-                <div style={{ fontSize: 11, color: "var(--muted)" }}>The form's text and your instruction are sent to the AI service set up for FlowDesk. Check every value before you download.</div>
+                <div style={{ fontSize: 11, color: "var(--muted)" }}>The form's text and your instruction are sent to the AI service set up for FlowDesk. Check every value before you {onApply ? "use it" : "download"}.</div>
               </>
             )}
 
             {error && <div style={{ fontSize: 11, color: "#dc2626" }}>{error}</div>}
 
-            <button onClick={handleDownload} disabled={downloading || annotations.length === 0} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 12px", border: "none", borderRadius: 7, background: "#059669", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600, opacity: downloading || annotations.length === 0 ? 0.6 : 1 }}>
-              <Download size={13} /> {downloading ? "Saving…" : "Download edited PDF"}
-            </button>
+            {onApply && (
+              <button onClick={() => void handleApply()} disabled={applying || busy} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 12px", border: "none", borderRadius: 7, background: "#1d4ed8", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600, opacity: applying || busy ? 0.6 : 1 }}>
+                {applying ? "Saving…" : annotations.length ? `${applyLabel} (${annotations.length} added)` : "Looks right - close preview"}
+              </button>
+            )}
 
-            <button onClick={() => { setFile(null); pdfDocRef.current = null; }} style={{ padding: "6px 12px", border: "1px solid var(--border)", borderRadius: 7, background: "var(--surface-soft)", color: "var(--text)", cursor: "pointer", fontSize: 12 }}>
+            {!onApply && <button onClick={handleDownload} disabled={downloading || annotations.length === 0} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 12px", border: "none", borderRadius: 7, background: "#059669", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600, opacity: downloading || annotations.length === 0 ? 0.6 : 1 }}>
+              <Download size={13} /> {downloading ? "Saving…" : "Download edited PDF"}
+            </button>}
+
+            {onCancel ? (
+              <button onClick={onCancel} style={{ padding: "6px 12px", border: "1px solid var(--border)", borderRadius: 7, background: "var(--surface-soft)", color: "var(--text)", cursor: "pointer", fontSize: 12 }}>
+                Cancel - keep the PDF as it was
+              </button>
+            ) : <button onClick={() => { setFile(null); pdfDocRef.current = null; }} style={{ padding: "6px 12px", border: "1px solid var(--border)", borderRadius: 7, background: "var(--surface-soft)", color: "var(--text)", cursor: "pointer", fontSize: 12 }}>
               Choose a different PDF
-            </button>
+            </button>}
           </div>
         </div>
       )}

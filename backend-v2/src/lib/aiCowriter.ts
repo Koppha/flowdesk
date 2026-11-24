@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { aiConfigured, loadAiConfig, targetsFor, userModelPick } from "../modules/ai/ai-settings.js";
+import { aiConfigured, loadAiConfig, targetsFor, userModelPick, type ModelPick } from "../modules/ai/ai-settings.js";
 import { badRequest } from "./errors.js";
 import { logger, serializeError } from "./logger.js";
 
@@ -44,27 +44,63 @@ const RULES = [
 // One answer from the configured models, trying the next on failure.
 // timeoutMs is per model: an interactive caller (Fill with AI) moves on to the
 // next model sooner than a long write-up does.
-export async function aiComplete(userId: string, system: string, user: string, maxTokens = 4000, timeoutMs = 120_000): Promise<{ text: string; model: string }> {
+// opts.totalMs: the whole call, every fallback model included, must finish
+// inside it - the web servers in front of FlowDesk give up on a request
+// after 60 s ("Gateway Time-out"). opts.localLast: try models running on
+// our own servers (Ollama) after the cloud ones - a small local model on a
+// CPU can take a minute on a long prompt. opts.quickReasoning: OpenRouter's
+// free models are "reasoning" models - left to think freely they can spend
+// every token thinking and return no answer at all (seen on form fill). The
+// first OpenRouter model gets a short think (effort low, room for it, at
+// most 25 s - better answers); every later one answers straight away.
+export async function aiComplete(
+  userId: string, system: string, user: string, maxTokens = 4000, timeoutMs = 120_000,
+  opts: { totalMs?: number; localLast?: boolean; quickReasoning?: boolean; pick?: ModelPick | null } = {}
+): Promise<{ text: string; model: string; service: string }> {
   const config = await loadAiConfig();
   if (!aiConfigured(config)) throw badRequest("AI isn't set up yet - an admin can turn it on under AI Assistant settings.");
-  const targets = targetsFor(config, await userModelPick(userId).catch(() => null));
+  // opts.pick: the model the person chose for this one request (it goes
+  // first, the rest stay as fallbacks); otherwise their saved choice.
+  const pick = opts.pick !== undefined ? opts.pick : await userModelPick(userId).catch(() => null);
+  let targets = targetsFor(config, pick);
+  const picked = opts.pick ? targets[0] : null;
+  if (picked) targets = targets.slice(1);
+  if (opts.localLast) {
+    const isLocal = (t: { service?: string; base_url?: string }) =>
+      t.service === "ollama" || /\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(String(t.base_url || ""));
+    targets = [...targets.filter((t: any) => !isLocal(t)), ...targets.filter((t: any) => isLocal(t))];
+  }
+  if (picked) targets = [picked, ...targets];
+  const deadline = opts.totalMs ? Date.now() + opts.totalMs : Infinity;
   let last = "";
+  let openrouterTried = 0;
   for (const t of targets) {
+    const left = deadline - Date.now();
+    if (left < 4000) { last = last || "it took too long"; break; }
+    const thinkBriefly = opts.quickReasoning && t.service === "openrouter" && openrouterTried++ === 0;
+    const timeoutMs_ = Math.min(thinkBriefly ? 25_000 : timeoutMs, left);
     try {
       let text = "";
       if (t.provider === "anthropic") {
         if (!t.apiKey) continue;
         const r = await new Anthropic({ apiKey: t.apiKey }).messages.create(
           { model: t.model, max_tokens: maxTokens, system, messages: [{ role: "user", content: user }] },
-          { timeout: timeoutMs }
+          { timeout: timeoutMs_ }
         );
         text = r.content.map((b: any) => (b.type === "text" ? b.text : "")).join("");
       } else {
         const r = await fetch(`${t.base_url}/chat/completions`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...(t.apiKey ? { Authorization: `Bearer ${t.apiKey}` } : {}) },
-          body: JSON.stringify({ model: t.model, max_tokens: maxTokens, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
-          signal: AbortSignal.timeout(timeoutMs)
+          body: JSON.stringify({
+            model: t.model,
+            max_tokens: thinkBriefly ? Math.max(maxTokens, 8000) : maxTokens,
+            ...(opts.quickReasoning && t.service === "openrouter"
+              ? { reasoning: thinkBriefly ? { effort: "low", exclude: true } : { enabled: false } }
+              : {}),
+            messages: [{ role: "system", content: system }, { role: "user", content: user }]
+          }),
+          signal: AbortSignal.timeout(timeoutMs_)
         });
         if (!r.ok) throw new Error(`${t.service} returned ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
         const j: any = await r.json();
@@ -72,7 +108,7 @@ export async function aiComplete(userId: string, system: string, user: string, m
         text = typeof c === "string" ? c : Array.isArray(c) ? c.map((p: any) => p?.text || "").join("") : "";
       }
       text = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-      if (text) return { text, model: t.model };
+      if (text) return { text, model: t.model, service: t.service };
       last = `${t.model} gave an empty answer`;
     } catch (err: any) {
       last = err?.name === "TimeoutError" ? `${t.model} took too long` : String(err?.message || err);
