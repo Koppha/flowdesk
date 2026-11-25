@@ -24,10 +24,11 @@ export type SearchHandlers = {
   openDocuments: () => void;
 };
 
-type Item = { key: string; group: string; icon: React.ReactNode; title: string; detail: string; onSelect: () => void };
+// refine: a "Did you mean" suggestion - choosing it searches for that text.
+type Item = { key: string; group: string; icon: React.ReactNode; title: string; detail: string; onSelect: () => void; refine?: string };
 export type GlobalSearchHandle = { focus: () => void };
 
-const GROUPS = ["Pages", "Advances", "Clearances & claims", "Requests", "Maintenance", "Documents", "People"];
+const GROUPS = ["Pages", "Advances", "Clearances & claims", "Requests", "Maintenance", "Documents", "People", "Did you mean"];
 const yearOf = (d: string) => (d ? new Date(d).getFullYear() : new Date().getFullYear());
 const refDigits = (id: string) => (String(id).replace(/\D/g, "").slice(-5) || "0").padStart(5, "0");
 const pretty = (s: string) => String(s || "").replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
@@ -109,12 +110,20 @@ const GlobalSearch = forwardRef<GlobalSearchHandle, { variant: "header" | "card"
       detail: [u.title, u.division, u.email].filter(Boolean).join(" · "),
       onSelect: () => { if (u.email) window.location.href = `mailto:${u.email}`; }
     });
+    // No person by that name: the closest names (typos, partial words).
+    for (const name of d.suggestions || []) out.push({
+      key: `suggest-${name}`, group: "Did you mean", icon: <Search size={15} />,
+      title: name, detail: "Search for this name", onSelect: () => {}, refine: name
+    });
     return out.sort((x, y) => GROUPS.indexOf(x.group) - GROUPS.indexOf(y.group));
   }, [q, data, h]);
 
   useEffect(() => { setActive(0); }, [items.length, q]);
 
-  function choose(it: Item) { setOpen(false); setQ(""); it.onSelect(); }
+  function choose(it: Item) {
+    if (it.refine) { setQ(it.refine); setOpen(true); input.current?.focus(); return; }
+    setOpen(false); setQ(""); it.onSelect();
+  }
   function onKey(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === "Escape") { setOpen(false); (e.target as HTMLInputElement).blur(); return; }
     if (!items.length) return;
@@ -151,7 +160,7 @@ const GlobalSearch = forwardRef<GlobalSearchHandle, { variant: "header" | "card"
           {q.trim().length < 2 && !items.length ? <div className="gsearch-empty">Keep typing…</div>
             : !items.length && loading ? <div className="gsearch-empty"><Loader2 size={14} className="spin" /> Searching…</div>
             : !items.length ? <div className="gsearch-empty">Nothing found for “{q.trim()}”.</div>
-            : items.map((it, i) => {
+            : (items.every((it) => it.refine) && !loading ? [<div key="none" className="gsearch-empty">Nothing found for “{q.trim()}”.</div>] : []).concat(items.map((it, i) => {
               const header = it.group !== lastGroup ? (lastGroup = it.group) : null;
               return (
                 <React.Fragment key={it.key}>
@@ -167,7 +176,7 @@ const GlobalSearch = forwardRef<GlobalSearchHandle, { variant: "header" | "card"
                   </div>
                 </React.Fragment>
               );
-            })}
+            }))}
           {loading && items.length > 0 && <div className="gsearch-empty gsearch-more"><Loader2 size={13} className="spin" /> Looking for more…</div>}
         </div>
       )}
