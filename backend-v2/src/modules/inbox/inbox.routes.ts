@@ -292,7 +292,7 @@ inboxRouter.get("/", async (req: AuthedRequest, res, next) => {
               const maxReachedIdx = group.indices.length ? Math.max(...group.indices) : chain.length - 1;
               const captureStepReached = captureStep.approved || chain.indexOf(captureStep) <= maxReachedIdx;
               if (captureStepReached) {
-                allowed = (await hasFeatureAccess(req.user!.userId, effectiveRole, "capture", ["ADMIN", "Section: Treasury & Financial Accounting"])) || (await isCompensationFinanceUser(req));
+                allowed = (await hasFeatureAccess(req.user!.userId, effectiveRole, "capture", ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"])) || (await isCompensationFinanceUser(req));
               }
             }
           }
@@ -652,7 +652,7 @@ inboxRouter.get("/", async (req: AuthedRequest, res, next) => {
       // own ANY_ONE group - e.g. HR Operations, granted view-only access.
       // current_step_actionable_by_me below still runs the real canApproveStep
       // check, so this never grants the ability to actually capture anything.
-      const captureViewOnly = !isAdmin && ((await hasFeatureAccess(req.user!.userId, effectiveRole, "capture", ["ADMIN", "Section: Treasury & Financial Accounting"])) || (await isCompensationFinanceUser(req)));
+      const captureViewOnly = !isAdmin && ((await hasFeatureAccess(req.user!.userId, effectiveRole, "capture", ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"])) || (await isCompensationFinanceUser(req)));
       // Non-admin capture staff only work their own company's queue - SEFS's
       // Finance Operations team shouldn't see MNO's Treasury queue mixed in
       // (and vice versa), but MNO's Treasury also handles HigherLife's
@@ -778,7 +778,7 @@ inboxRouter.get("/", async (req: AuthedRequest, res, next) => {
     const loadAccommodationItems = async () => {
       const isAdmin = rule === "ALL";
       const canAct = isAdmin || (await isCompensationFinanceSection(req.user!.sectionId));
-      const captureViewOnly = !canAct && (await hasFeatureAccess(req.user!.userId, effectiveRole, "capture", ["ADMIN", "Section: Treasury & Financial Accounting"]));
+      const captureViewOnly = !canAct && (await hasFeatureAccess(req.user!.userId, effectiveRole, "capture", ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"]));
       const rows = await query<any>(
         `SELECT acc.id, acc.status, acc.amount, acc.location, acc.provider,
                 acc.created_by_id, acc.requester_id,

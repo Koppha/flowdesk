@@ -23,7 +23,7 @@ async function getReportDivisionScope(req: AuthedRequest): Promise<string[] | nu
 // the on-screen table and the CSV export, so they always agree.
 export const treasuryReportsRouter = Router();
 treasuryReportsRouter.use(requireAuth);
-treasuryReportsRouter.use(requireFeatureAccess("treasury_processing", ["ADMIN", "Section: Treasury & Financial Accounting"]));
+treasuryReportsRouter.use(requireFeatureAccess("treasury_processing", ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"]));
 
 // The traveller's place in Org Structure: company (MNO/SEFS/HigherLife =
 // divisions table), real Division (users.department) and Department (the

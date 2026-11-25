@@ -1677,6 +1677,29 @@ async function ensurePdfSchema() {
 
   await seedDefaultPdfTemplates();
   await patchAdvancePdfTemplateForExternalBeneficiary();
+  await patchAccommodationPdfTemplateForTravelRequest();
+}
+
+// Accommodation PDFs never named the travel request the booking was made
+// for, so a printed booking looked like it had no trip behind it. Insert a
+// "Travel Request" section right after the first section into every existing
+// accommodation template that doesn't print travel_request anywhere yet
+// (seedDefaultPdfTemplates never touches a template once it exists).
+// Idempotent; anything an admin customised is left alone.
+async function patchAccommodationPdfTemplateForTravelRequest() {
+  const section = fieldGridSection("Travel Request", ACCOMMODATION_TRAVEL_FIELDS);
+  await query(
+    `UPDATE pdf_templates p
+        SET sections = CASE WHEN jsonb_array_length(p.sections) = 0 THEN jsonb_build_array($1::jsonb)
+                            ELSE jsonb_insert(p.sections, '{0}', $1::jsonb, true) END,
+            updated_at = now()
+      WHERE p.request_type = 'ACCOMMODATION_REQUEST' AND p.custom_request_type_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(p.sections) s, jsonb_array_elements(COALESCE(s->'fields', '[]'::jsonb)) f
+           WHERE f->>'fieldKey' = 'travel_request'
+        )`,
+    [JSON.stringify(section)]
+  );
 }
 
 function pdfSection(section: Record<string, unknown>) {
@@ -1714,6 +1737,8 @@ function twoColumnTableSection(
     rightFields: rightFields.map((f) => ({ fieldKey: f.fieldKey, labelOverride: f.label, checkboxValue: f.checkboxValue }))
   });
 }
+
+const ACCOMMODATION_TRAVEL_FIELDS = ["travel_request", "travel_type", "travel_purpose", "travel_route", "travel_dates", "booked_by"];
 
 function approvalSummarySection(title = "Approval Summary") {
   return pdfSection({ type: "approval_summary", title, numbered: true });
@@ -1779,6 +1804,7 @@ const DEFAULT_TEMPLATE_DEFS: Record<(typeof PDF_REQUEST_TYPES)[number], { name: 
     headerTitle: "ACCOMMODATION REQUEST",
     sections: [
       fieldGridSection("Requester Details", ["request_id", "created_at", "requester_name", "department", "status"]),
+      fieldGridSection("Travel Request", ACCOMMODATION_TRAVEL_FIELDS),
       fieldGridSection("Accommodation Details", ["location", "provider", "check_in", "check_out", "amount", "notes"]),
       approvalSummarySection(),
       fieldGridSection("Payment", ["paid_reference", "paid_at", "rejection_comments"], { numbered: false })

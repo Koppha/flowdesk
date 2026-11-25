@@ -1,7 +1,8 @@
+import { describeEmptyGroups, findEmptyGroupReferences } from "../../lib/permissionHealth.js";
 import { Router } from "express";
 import { z } from "zod";
 import { randomUUID } from "crypto";
-import { comparePassword, hashPassword, signToken, type AuthedRequest, requireAuth, requireRole } from "../../lib/auth.js";
+import { comparePassword, hashPassword, signToken, type AuthedRequest, requireAuth, requireRole, requireFeatureAccess } from "../../lib/auth.js";
 import { loginLimiter } from "../../middleware/rateLimit.js";
 import { env } from "../../config/env.js";
 import { badRequest, forbidden, notFound, unauthorized } from "../../lib/errors.js";
@@ -2378,11 +2379,11 @@ const FEATURE_DEFAULTS: Record<string, string[]> = {
   // "ADMIN or Finance dept"; Capture Inbox's only real actors are ADMIN and
   // whoever is in the Treasury & Financial Accounting team's ANY_ONE group.
   payments:              ["ADMIN", "Department: Finance"],
-  capture:               ["ADMIN", "Section: Treasury & Financial Accounting"],
-  accommodation:         ["ADMIN", "Section: Human Resources Operations", "Section: Treasury & Financial Accounting"],
+  capture:               ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
+  accommodation:         ["ADMIN", "Section: Human Resources Operations", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
   hr_operations_review:  ["ADMIN", "Section: Human Resources Operations"],
   clearance_status_report: [
-    "ADMIN", "Department: Finance", "Section: Treasury & Financial Accounting",
+    "ADMIN", "Department: Finance", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting",
     "Department: Human Resource", "Department: Human Resources", "Section: Human Resources Operations"
   ],
   overtime_request:      ["ADMIN", "MANAGER", "HOD", "EXCO", "FINANCE", "CEO", "EMPLOYEE"],
@@ -2391,11 +2392,22 @@ const FEATURE_DEFAULTS: Record<string, string[]> = {
   // (isCompensationFinanceSection/Treasury & Financial Accounting), since
   // Treasury authority is deliberately the same authority throughout this
   // system, not a separate permission concept.
-  treasury_processing:   ["ADMIN", "Section: Treasury & Financial Accounting"],
+  treasury_processing:   ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
   // View Clearances + its Query (payback proof) button, for people who aren't
   // on the Deductions row - see canViewClearances in deductions.routes.ts.
-  payback_query:         ["ADMIN", "Section: Treasury & Financial Accounting"]
+  payback_query:         ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"]
 };
+
+// Permissions / workflow steps that name a group nobody is in (they reach
+// no one) - shown as a warning on Roles & Permissions. See permissionHealth.ts.
+authRouter.get("/permission-health", requireAuth, requireFeatureAccess("roles_permissions", ["ADMIN", "MANAGER", "EXCO"]), async (_req: AuthedRequest, res, next) => {
+  try {
+    const refs = await findEmptyGroupReferences();
+    return res.json({ refs, lines: describeEmptyGroups(refs) });
+  } catch (err) {
+    return next(err);
+  }
+});
 
 authRouter.get("/admin-feature-permissions", requireAuth, async (_req: AuthedRequest, res, next) => {
   try {

@@ -5,6 +5,7 @@ import Chat from "./Chat";
 import { useStaffDirectory, refreshStaffDirectory } from "./useStaffDirectory";
 import { api, clearToken, getTheme, getToken, setTheme as saveTheme, setToken, getUserFromToken, getUiScale, saveUiScale, openBlobInNewTab } from "./api";
 import Inbox, { isAwaitingMyAction, isCaptureItem, isCapturePendingItem, isPaymentItem, needsAccommodationBooking } from "./Inbox";
+import EmptyGroupWarning from "./EmptyGroupWarning";
 import Payments from "./Payments";
 import Deductions from "./Deductions";
 import ViewClearances from "./ViewClearances";
@@ -1536,11 +1537,11 @@ export default function App() {
     refundable:             ["ADMIN"],
     it_provisioning:        ["ADMIN"],
     payments:               ["ADMIN", "Department: Finance"],
-    capture:                ["ADMIN", "Section: Treasury & Financial Accounting"],
-    accommodation:          ["ADMIN", "Section: Human Resources Operations", "Section: Treasury & Financial Accounting"],
+    capture:                ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
+    accommodation:          ["ADMIN", "Section: Human Resources Operations", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
     hr_operations_review:   ["ADMIN", "Section: Human Resources Operations"],
     clearance_status_report: [
-      "ADMIN", "Department: Finance", "Section: Treasury & Financial Accounting",
+      "ADMIN", "Department: Finance", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting",
       "Department: Human Resource", "Department: Human Resources", "Section: Human Resources Operations"
     ],
     overtime_request:       ["ADMIN", "MANAGER", "HOD", "EXCO", "FINANCE", "CEO", "EMPLOYEE"],
@@ -6008,6 +6009,7 @@ export default function App() {
                   <button className="ep-btn-outline" onClick={() => void loadAdminUsers()} disabled={adminUsersLoading}>{adminUsersLoading ? "Loading…" : "Refresh"}</button>
                 </div>
               </div>
+              <EmptyGroupWarning />
 
               {role === "ADMIN" && (
                 <SettingsAccordion
@@ -6087,18 +6089,18 @@ export default function App() {
                       report_advances:        ["ADMIN","FINANCE"],
                       report_reconciliation:  ["ADMIN","FINANCE"],
                       claims_sla_report:      ["ADMIN","FINANCE"],
-                      clearance_status_report: ["ADMIN","Department: Finance","Section: Treasury & Financial Accounting","Department: Human Resource","Department: Human Resources","Section: Human Resources Operations"],
+                      clearance_status_report: ["ADMIN","Department: Finance","Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting","Department: Human Resource","Department: Human Resources","Section: Human Resources Operations"],
                       advance_recovery_settings: ["ADMIN","FINANCE"],
                       manager_delegations:    ["ADMIN", "EXCO"],
                       deductions:             ["ADMIN"],
-                      payback_query:          ["ADMIN","Section: Treasury & Financial Accounting"],
+                      payback_query:          ["ADMIN","Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
                       refundable:             ["ADMIN"],
                       salaries:               ["ADMIN"],
                       salary_advance_repayments: ["ADMIN","Section: Treasury & Financial Accounting","Team: Treasury & Financial Accounting"],
     it_provisioning:        ["ADMIN"],
                       payments:               ["ADMIN","Department: Finance"],
-                      capture:                ["ADMIN","Section: Treasury & Financial Accounting"],
-                      accommodation:          ["ADMIN","Section: Human Resources Operations","Section: Treasury & Financial Accounting"],
+                      capture:                ["ADMIN","Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
+                      accommodation:          ["ADMIN","Section: Human Resources Operations","Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
                       hr_operations_review:   ["ADMIN","Section: Human Resources Operations"],
                       overtime_request:       ["ADMIN","MANAGER","HOD","EXCO","FINANCE","CEO","EMPLOYEE"],
                       overtime_claim:         ["ADMIN","MANAGER","HOD","EXCO","FINANCE","CEO","EMPLOYEE"],

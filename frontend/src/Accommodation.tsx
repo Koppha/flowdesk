@@ -22,6 +22,8 @@ type AccommodationRow = {
   created_by_name: string | null;
   requester_name: string | null;
   requester_department: string | null;
+  can_act?: boolean;
+  linked_advance_ref?: string | null;
 };
 
 const STATUS_STYLE: Record<string, [string, string]> = {
@@ -60,7 +62,7 @@ export default function Accommodation({ profile, onBack }: { profile: any; onBac
   useEffect(() => { load(); }, []);
 
   const isAdmin = profile?.role === "ADMIN";
-  const canAct = (row: AccommodationRow) => row.status === "SUBMITTED";
+  const canAct = (row: AccommodationRow) => row.status === "SUBMITTED" && row.can_act !== false;
 
   async function markPaid(id: string) {
     const ok = await confirmAction({ title: "Mark this accommodation booking as paid?", text: "A payment reference will be generated automatically." });
@@ -159,6 +161,7 @@ export default function Accommodation({ profile, onBack }: { profile: any; onBac
               <thead>
                 <tr>
                   <th>Traveller</th>
+                  <th>Travel request</th>
                   <th>Location</th>
                   <th>Provider</th>
                   <th>Dates</th>
@@ -173,6 +176,7 @@ export default function Accommodation({ profile, onBack }: { profile: any; onBac
                   <Fragment key={r.id}>
                     <tr>
                       <td>{r.requester_name || "—"}{r.requester_department ? <div style={{ fontSize: 11, color: "var(--muted)" }}>{r.requester_department}</div> : null}</td>
+                      <td>{r.linked_advance_ref || "—"}</td>
                       <td>{r.location}</td>
                       <td>{r.provider || "—"}</td>
                       <td>{fmtDate(r.check_in)} – {fmtDate(r.check_out)}</td>
@@ -199,7 +203,7 @@ export default function Accommodation({ profile, onBack }: { profile: any; onBac
                     </tr>
                     {rejectingId === r.id && (
                       <tr>
-                        <td colSpan={8} style={{ background: "var(--surface-soft)" }}>
+                        <td colSpan={9} style={{ background: "var(--surface-soft)" }}>
                           <div style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 4px" }}>
                             <input className="ep-form-input" style={{ flex: 1 }} placeholder="Reason for rejecting…" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} />
                             <button className="ep-btn-danger" style={{ padding: "6px 12px", fontSize: 12 }} disabled={busyId === r.id} onClick={() => submitReject(r.id)}>Confirm Reject</button>
@@ -210,7 +214,7 @@ export default function Accommodation({ profile, onBack }: { profile: any; onBac
                     )}
                     {r.status === "REJECTED" && r.rejection_comments && (
                       <tr>
-                        <td colSpan={8} style={{ fontSize: 12, color: "var(--muted)", paddingTop: 0 }}>Rejected: {r.rejection_comments}</td>
+                        <td colSpan={9} style={{ fontSize: 12, color: "var(--muted)", paddingTop: 0 }}>Rejected: {r.rejection_comments}</td>
                       </tr>
                     )}
                   </Fragment>

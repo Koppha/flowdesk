@@ -34,6 +34,12 @@ interface PaymentItem {
   external_beneficiary_organisation?: string | null;
   trip_departure_date?: string | null;
   trip_destination?: string | null;
+  // Accommodation rows: whether this viewer pays it (the payer of its travel
+  // request, decided by the server) and the travel request it was booked for.
+  can_act?: boolean;
+  linked_advance_ref?: string | null;
+  check_in?: string | null;
+  check_out?: string | null;
 }
 
 function requestNumber(item: PaymentItem) {
@@ -70,8 +76,12 @@ export default function Payments(props: { onBack?: () => void }) {
   // accommodation payments too, same as Finance - the server independently
   // re-checks this on every action either way.
   const isFinancePaymentActor = isFinanceDeptClient(me?.department || "");
-  const canProcessPayment = (_item: PaymentItem) => isFinancePaymentActor || isAdmin;
-  const canRecallPayment = (_item: PaymentItem) => isFinancePaymentActor || isAdmin;
+  // Accommodation: the server says who pays each booking (whoever pays its
+  // travel request) - a department-name guess here hid the buttons from
+  // Treasury once it stopped matching.
+  const canProcessPayment = (item: PaymentItem) =>
+    item.doc_type === "ACCOMMODATION" && typeof item.can_act === "boolean" ? item.can_act : isFinancePaymentActor || isAdmin;
+  const canRecallPayment = canProcessPayment;
 
   const [items, setItems] = useState<PaymentItem[]>([]);
   const [tab, setTab] = useState<"pending" | "paid">("pending");
@@ -384,6 +394,9 @@ export default function Payments(props: { onBack?: () => void }) {
             <div style={{ padding: 20, display: "flex", flexDirection: "column", gap: 10 }}>
               <DetailRow label="Payee" value={selected.requester_name || "—"} />
               <DetailRow label="Document" value={selected.doc_type === "ACCOMMODATION" ? "Accommodation" : "Advance"} />
+              {selected.doc_type === "ACCOMMODATION" && selected.linked_advance_ref && (
+                <DetailRow label="For Travel Request" value={selected.linked_advance_ref} />
+              )}
               <DetailRow label="Department" value={selected.department || "—"} />
               <DetailRow label="Amount" value={formatMoney(selected.approved_total || selected.requested_total, selected.currency)} />
               <DetailRow label="Request No." value={requestNumber(selected)} />

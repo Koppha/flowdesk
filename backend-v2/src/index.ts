@@ -9,6 +9,7 @@ import { startChatUnreadEmailWorker } from "./modules/chat/chat.routes.js";
 import { startReportingLineSyncWorker } from "./lib/reportingLineSync.js";
 import { startEmployeeContractReminderWorker } from "./modules/employee-contracts/employee-contracts.routes.js";
 import { startSlaReminderWorker } from "./modules/sla/sla.service.js";
+import { startPermissionHealthCheck } from "./lib/permissionHealth.js";
 import { reassignAllPendingApprovals } from "./lib/approvalReassignment.js";
 import { sendCollectionReminders } from "./modules/it-provisioning/it-provisioning.service.js";
 import { runMaintenanceAutoClose } from "./modules/maintenance/maintenance.service.js";
@@ -99,6 +100,7 @@ startChatUnreadEmailWorker();
 startEmployeeContractReminderWorker();
 startReportingLineSyncWorker();
 startSlaReminderWorker();
+startPermissionHealthCheck();
 
 const app = createApp();
 app.listen(env.PORT, "0.0.0.0", () => {

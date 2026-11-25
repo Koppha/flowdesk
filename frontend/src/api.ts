@@ -348,6 +348,7 @@ export const api = {
   endDelegation: (id: string, reason?: string) => req(`/auth/delegations/${id}/end`, { method: "POST", body: JSON.stringify({ reason }) }),
   delegationAudit: (id: string) => req(`/auth/delegations/${id}/audit`),
   adminFeaturePermissions: () => req("/auth/admin-feature-permissions"),
+  permissionHealth: () => req("/auth/permission-health"),
   updateAdminFeaturePermissions: (features: Record<string, string[]>) =>
     req("/auth/admin-feature-permissions", { method: "PUT", body: JSON.stringify({ features }) }),
   permissionGroups: () => req("/auth/permission-groups"),

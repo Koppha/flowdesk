@@ -115,7 +115,7 @@ deductionsRouter.get("/access", async (req: AuthedRequest, res, next) => {
 // anyone Workflow Builder puts on an Advance Capture or a Mark Paid (payment
 // officer) step - so SEFS's, and any future company's, own finance team
 // qualifies as soon as their workflows are set up.
-const PAYBACK_QUERY_DEFAULTS = ["ADMIN", "Section: Treasury & Financial Accounting"];
+const PAYBACK_QUERY_DEFAULTS = ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"];
 async function canViewClearances(req: AuthedRequest): Promise<boolean> {
   return (await canAccessDeductions(req.user!.userId, req.user!.role))
     || (await hasFeatureAccess(req.user!.userId, req.user!.role, "payback_query", PAYBACK_QUERY_DEFAULTS))

@@ -14,12 +14,13 @@ import { advanceWorkflowStep, getAdvanceById } from "../advances/advances.servic
 import { canApproveStep, findPendingAccommodationStep, type ChainStep } from "../../lib/workflowEngine.js";
 import { isCaptureActionType } from "../inbox/inbox.routes.js";
 import { getDelegatedManagerIds } from "../../lib/delegations.js";
+import { getUserGroups } from "../../lib/permissionGroups.js";
 import { notifyAdvanceTask } from "../../lib/notifications.js";
 import { getAdvanceNotificationContext, writeAdvanceAudit } from "../advances/advances.routes.js";
 import { canAccessPdf } from "../../lib/pdf/pdfPermissions.js";
 import { resolveAccommodationPdfData, getFieldCatalogFor } from "../../lib/pdf/pdfFieldCatalog.js";
 import { renderPdfTemplate, type PdfLetterhead } from "../../lib/pdf/genericPdfRenderer.js";
-import { formatPaymentReference } from "../../lib/pdf/pdfHelpers.js";
+import { formatPaymentReference, formatRequestNumber } from "../../lib/pdf/pdfHelpers.js";
 import { persistentDiskStorage } from "../../lib/fileStore.js";
 
 const LESOTHO_DISTRICTS = [
@@ -271,13 +272,43 @@ async function getAccommodationById(id: string) {
   return { ...row, quotations };
 }
 
-// Accommodation is captured/paid centrally by MNO's own Finance/Treasury
-// team for every company (unlike Advance capture, which each company's own
-// finance team handles for itself) - so acting on a booking is gated purely
-// on the actor's OWN is_compensation_finance flag, company-agnostic, never
-// on which company the booking itself belongs to.
-async function canActOnAccommodation(actor: { role: string; sectionId?: string | null }): Promise<boolean> {
-  return actor.role === "ADMIN" || isCompensationFinanceSection(actor.sectionId);
+// Who may pay (or reject / recall the payment of) a booking. Hotels are
+// captured and paid centrally by MNO for every company (MNO, SEFS,
+// HigherLife) - unlike an advance itself, which SEFS's own Finance
+// Operations team captures and pays. So: ADMIN, any is_compensation_finance
+// section, or an MNO person who captures or pays advances in Workflow
+// Builder (a Capture or Mark Paid step of an active Advance workflow, named
+// on it or in its group) - today the Treasury & Financial Accounting team.
+//
+// This used to be ONLY ADMIN or an is_compensation_finance section. When
+// Treasury became a Team (Team: Treasury & Financial Accounting) and the old
+// Treasury section was retired, no section carried the flag any more, so on
+// PROD nobody but an admin could pay a hotel: every booking sent to Finance
+// since July 2026 sat unpaid and out of sight. Taking the payers from the
+// workflows means a reorganisation can't strand bookings again - whoever
+// MNO's workflows send advance capture/payment to also gets the hotels.
+type AccommodationActor = { userId: string; role: string; sectionId?: string | null };
+async function canActOnAccommodation(actor: AccommodationActor, _row?: { advance_request_id: string }): Promise<boolean> {
+  if (actor.role === "ADMIN" || (await isCompensationFinanceSection(actor.sectionId))) return true;
+  return isMnoAdvanceFinanceStaff(actor.userId, actor.role);
+}
+
+async function isMnoAdvanceFinanceStaff(userId: string, role: string): Promise<boolean> {
+  const me = (await query<{ division: string | null }>(
+    `SELECT dv.name AS division FROM users u LEFT JOIN divisions dv ON dv.id = u.division_id WHERE u.id = $1`,
+    [userId]
+  ))[0];
+  if (me?.division !== "MNO") return false;
+  const steps = await query<ChainStep>(
+    `SELECT ws.assigned_user_id, ws.assigned_user_ids, ws.approval_group_name, ws.approval_mode, ws.action_type, ws.position_name
+       FROM workflow_steps ws JOIN workflows w ON w.id = ws.workflow_id
+      WHERE ws.is_active AND w.status = 'ACTIVE' AND (w.valid_until IS NULL OR w.valid_until > now())
+        AND w.request_type = 'ADVANCE_REQUEST'
+        AND ws.action_type IN ('MARK_PAID', 'CAPTURE', 'DEPT_CAPTURE')`
+  );
+  if (steps.some((s: any) => s.assigned_user_id === userId || (s.assigned_user_ids || []).includes(userId))) return true;
+  const groups = await getUserGroups(userId);
+  return steps.some((s) => !!s.approval_group_name && groups.includes(s.approval_group_name));
 }
 
 // A non-Treasury viewer (e.g. SEFS's own finance-adjacent staff) can see -
@@ -296,14 +327,22 @@ async function isEligibleOnLinkedAdvanceCaptureStep(row: any, actor: { userId: s
 }
 
 async function canViewAccommodation(args: { role: string; sectionId?: string | null; userId: string; row: any }) {
-  if (await canActOnAccommodation(args)) return true;
+  if (await canActOnAccommodation(args, args.row)) return true;
   if (args.row.created_by_id === args.userId) return true;
   if (args.row.requester_id === args.userId) return true;
   return isEligibleOnLinkedAdvanceCaptureStep(args.row, args);
 }
 
-accommodationRouter.get("/", requireFeatureAccess("accommodation", ["ADMIN", "Section: Human Resources Operations", "Section: Treasury & Financial Accounting"]), async (req: AuthedRequest, res, next) => {
+// Open to the "Accommodation" permission and to everyone who pays hotels
+// (canActOnAccommodation) - a permission naming a retired group must never
+// lock the payers out again.
+accommodationRouter.get("/", async (req: AuthedRequest, res, next) => {
   try {
+    const actorForGate = { userId: req.user!.userId, role: req.user!.role, sectionId: req.user!.sectionId };
+    if (!(await hasFeatureAccess(req.user!.userId, req.user!.role, "accommodation", ["ADMIN", "Section: Human Resources Operations", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"]))
+        && !(await canActOnAccommodation(actorForGate))) {
+      throw forbidden();
+    }
     const mine = req.query.mine === "true";
     const params: unknown[] = [];
     let where = "";
@@ -313,26 +352,37 @@ accommodationRouter.get("/", requireFeatureAccess("accommodation", ["ADMIN", "Se
       where = "WHERE acc.created_by_id=$1 OR acc.requester_id=$1";
     } else if (req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId))) {
       where = "";
-    } else {
-      // Anyone who booked it (e.g. HR Operations staff, regardless of role)
-      // or who it's for can see it - not just MANAGER-role bookers.
-      params.push(req.user!.userId);
-      where = "WHERE acc.created_by_id=$1 OR acc.requester_id=$1";
     }
+    // Otherwise: anyone who booked it (e.g. HR Operations staff, regardless
+    // of role), who it's for, or who pays its travel request (filtered below).
+    const restricted = !mine && where === "" && !(req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId)));
 
     const rows = await query<any>(
       `SELECT acc.*,
               creator.full_name AS created_by_name,
               requester.full_name AS requester_name,
-              requester.department AS requester_department
+              requester.department AS requester_department,
+              ar.created_at AS advance_created_at, ar.sequence_no AS advance_sequence_no
          FROM accommodation_requests acc
          JOIN users creator ON creator.id = acc.created_by_id
          JOIN users requester ON requester.id = acc.requester_id
+         JOIN advance_requests ar ON ar.id = acc.advance_request_id
         ${where}
         ORDER BY acc.created_at DESC`,
       params
     );
-    return res.json(rows);
+    const actor = { userId: req.user!.userId, role: req.user!.role, sectionId: req.user!.sectionId };
+    const canAct = await canActOnAccommodation(actor);
+    const out: any[] = [];
+    for (const r of rows) {
+      const isOwner = r.created_by_id === actor.userId || r.requester_id === actor.userId;
+      if (restricted && !isOwner && !canAct) continue;
+      // The travel request this booking was made for - the list never said,
+      // so a booking looked like it had no trip behind it.
+      const linked_advance_ref = `${formatRequestNumber("ADV", r.advance_request_id, r.advance_created_at)}${r.advance_sequence_no ? ` (#${r.advance_sequence_no})` : ""}`;
+      out.push({ ...r, can_act: canAct, linked_advance_ref });
+    }
+    return res.json(out);
   } catch (err) {
     return next(err);
   }
@@ -362,7 +412,9 @@ accommodationRouter.get("/payments", async (req: AuthedRequest, res, next) => {
     const rows = await query<any>(
       `SELECT acc.id, acc.status, acc.amount, acc.location, acc.provider,
               acc.created_at, acc.paid_at, acc.paid_reference,
-              acc.created_by_id, acc.requester_id,
+              acc.created_by_id, acc.requester_id, acc.advance_request_id,
+              acc.check_in, acc.check_out,
+              ar.created_at AS advance_created_at, ar.sequence_no AS advance_sequence_no,
               requester.full_name AS requester_name, requester.department,
               dv.name AS division, COALESCE(tt.currency, 'LSL') AS currency
          FROM accommodation_requests acc
@@ -374,11 +426,15 @@ accommodationRouter.get("/payments", async (req: AuthedRequest, res, next) => {
         ORDER BY acc.created_at DESC`
     );
 
+    const actor = { userId: req.user!.userId, role, sectionId: req.user!.sectionId };
+    const viewerPays = await canActOnAccommodation(actor);
     const items: any[] = [];
     for (const a of rows) {
       const canSeeAllAccommodation = role === "ADMIN" || isCentralFinance;
       const isOwner = a.created_by_id === req.user!.userId || a.requester_id === req.user!.userId;
-      if (!canSeeAllAccommodation && !isOwner) continue;
+      // MNO's advance capture/payment staff see (and can pay) every hotel.
+      const canAct = canSeeAllAccommodation || viewerPays;
+      if (!canAct && !isOwner) continue;
 
       items.push({
         doc_type: "ACCOMMODATION",
@@ -389,7 +445,9 @@ accommodationRouter.get("/payments", async (req: AuthedRequest, res, next) => {
         currency: a.currency,
         requested_total: Number(a.amount),
         approved_total: Number(a.amount),
-        purpose: [a.location, a.provider].filter(Boolean).join(" - ") || "Accommodation booking",
+        // Name the travel request in the row itself, so a hotel line never
+        // looks like it has no trip behind it.
+        purpose: `${[a.location, a.provider].filter(Boolean).join(" - ") || "Accommodation booking"} · for ${formatRequestNumber("ADV", a.advance_request_id, a.advance_created_at)}${a.advance_sequence_no ? ` (#${a.advance_sequence_no})` : ""}`,
         requester_name: a.requester_name,
         department: a.department,
         division: a.division ?? null,
@@ -397,7 +455,13 @@ accommodationRouter.get("/payments", async (req: AuthedRequest, res, next) => {
         paid_at: a.paid_at,
         paid_reference: a.paid_reference,
         approved_by_name: null,
-        pdf_filename: `accommodation-${a.id}.pdf`
+        pdf_filename: `accommodation-${a.id}.pdf`,
+        can_act: canAct,
+        // The travel request this booking was made for.
+        linked_advance_id: a.advance_request_id,
+        linked_advance_ref: `${formatRequestNumber("ADV", a.advance_request_id, a.advance_created_at)}${a.advance_sequence_no ? ` (#${a.advance_sequence_no})` : ""}`,
+        check_in: a.check_in,
+        check_out: a.check_out
       });
     }
 
@@ -649,7 +713,7 @@ accommodationRouter.post("/:id/mark-paid", async (req: AuthedRequest, res, next)
   try {
     const row = await getAccommodationById(req.params.id);
     if (!row) throw notFound();
-    if (!(await canActOnAccommodation({ role: req.user!.role, sectionId: req.user!.sectionId }))) throw forbidden();
+    if (!(await canActOnAccommodation({ userId: req.user!.userId, role: req.user!.role, sectionId: req.user!.sectionId }, row))) throw forbidden();
     if (row.status !== "SUBMITTED") throw badRequest("Only submitted accommodation requests can be paid");
 
     const seqRows = await query<{ seq: string }>(`SELECT nextval('payment_ref_seq') AS seq`);
@@ -689,7 +753,7 @@ accommodationRouter.post("/:id/recall-payment", async (req: AuthedRequest, res, 
 
     const row = await getAccommodationById(req.params.id);
     if (!row) throw notFound();
-    if (!(await canActOnAccommodation({ role: req.user!.role, sectionId: req.user!.sectionId }))) throw forbidden();
+    if (!(await canActOnAccommodation({ userId: req.user!.userId, role: req.user!.role, sectionId: req.user!.sectionId }, row))) throw forbidden();
     if (row.status !== "PAID") throw badRequest("Only a paid accommodation booking can have its payment recalled.");
 
     await query(
@@ -723,7 +787,7 @@ accommodationRouter.post("/:id/reject", async (req: AuthedRequest, res, next) =>
 
     const row = await getAccommodationById(req.params.id);
     if (!row) throw notFound();
-    if (!(await canActOnAccommodation({ role: req.user!.role, sectionId: req.user!.sectionId }))) throw forbidden();
+    if (!(await canActOnAccommodation({ userId: req.user!.userId, role: req.user!.role, sectionId: req.user!.sectionId }, row))) throw forbidden();
     if (row.status !== "SUBMITTED") throw badRequest("Only submitted accommodation requests can be rejected");
 
     await query(

@@ -849,7 +849,7 @@ const OVERDUE_SELECT = `
 // Mirrors the same "overdue" definition already used for the recovery
 // workflow (OVERDUE_SELECT) so the two stay consistent.
 export const CLEARANCE_STATUS_REPORT_DEFAULT_ROLES = [
-  "ADMIN", "Department: Finance", "Section: Treasury & Financial Accounting",
+  "ADMIN", "Department: Finance", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting",
   "Department: Human Resource", "Department: Human Resources", "Section: Human Resources Operations"
 ];
 const CLAIM_DONE = ["SETTLED", "CLOSED", "COMPLETED"];

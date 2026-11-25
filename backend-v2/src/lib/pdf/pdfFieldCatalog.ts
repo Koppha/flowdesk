@@ -120,6 +120,12 @@ const BUILTIN_CATALOG: Record<Exclude<PdfRequestType, "CUSTOM_REQUEST">, PdfFiel
     { key: "requester_name", label: "Requester Name", group: "Requester" },
     { key: "department", label: "Division", group: "Requester" },
     { key: "status", label: "Status", group: "Requester" },
+    { key: "travel_request", label: "Travel Request", group: "Travel Request" },
+    { key: "travel_type", label: "Type of Travel", group: "Travel Request" },
+    { key: "travel_purpose", label: "Purpose", group: "Travel Request" },
+    { key: "travel_route", label: "Route", group: "Travel Request" },
+    { key: "travel_dates", label: "Travel Dates", group: "Travel Request" },
+    { key: "booked_by", label: "Booked By", group: "Travel Request" },
     { key: "location", label: "Location", group: "Accommodation" },
     { key: "provider", label: "Provider", group: "Accommodation" },
     { key: "check_in", label: "Check In", group: "Accommodation" },
@@ -483,9 +489,14 @@ export async function resolveClaimPdfData(id: string): Promise<ResolvedPdfData> 
 export async function resolveAccommodationPdfData(id: string): Promise<ResolvedPdfData> {
   const rows = await query<any>(
     `SELECT acc.*, u.full_name AS requester_name, u.department AS department,
-            COALESCE(tt.currency, 'LSL') AS currency
+            COALESCE(tt.currency, 'LSL') AS currency,
+            creator.full_name AS booked_by_name,
+            ar.id AS advance_id, ar.created_at AS advance_created_at, ar.sequence_no AS advance_sequence_no,
+            ar.purpose AS advance_purpose, ar.approval_chain AS advance_chain,
+            COALESCE(tt.name, ar.type::text) AS travel_type_name
        FROM accommodation_requests acc
        JOIN users u ON u.id = acc.requester_id
+       LEFT JOIN users creator ON creator.id = acc.created_by_id
        LEFT JOIN advance_requests ar ON ar.id = acc.advance_request_id
        LEFT JOIN travel_types tt ON tt.code = ar.type
       WHERE acc.id = $1`,
@@ -495,6 +506,43 @@ export async function resolveAccommodationPdfData(id: string): Promise<ResolvedP
   if (!acc) throw new Error("Accommodation request not found");
   const currency = acc.currency || "LSL";
 
+  // Every booking is made against a travel request (the advance's "Book
+  // Accommodation" step), but the PDF never said which one - so a booking
+  // printed on its own looked like accommodation with no trip behind it, and
+  // "No approval chain recorded". Show the travel request it belongs to, its
+  // route and dates, and that request's approvals (which are what authorise
+  // the stay).
+  const lines = acc.advance_id
+    ? await query<{ line_date: string; location: string | null }>(
+        `SELECT line_date, location FROM advance_lines WHERE advance_request_id=$1 ORDER BY line_date`,
+        [acc.advance_id]
+      )
+    : [];
+  // Each day's line is "From → To" - join the days into one path
+  // ("Maseru – Mohale's Hoek – Qacha's Nek – Maseru"), dropping a place
+  // repeated back to back. Joined with an en dash: the PDF's built-in
+  // Helvetica has no "→" glyph (it prints as "!'").
+  const stops: string[] = [];
+  for (const l of lines) {
+    for (const place of (l.location || "").split("→").map((p) => p.trim()).filter(Boolean)) {
+      if (stops[stops.length - 1] !== place) stops.push(place);
+    }
+  }
+  const route = stops.join(" – ");
+  const firstDate = lines[0]?.line_date;
+  const lastDate = lines[lines.length - 1]?.line_date;
+  const travelDates = firstDate
+    ? (lastDate && formatDate(lastDate) !== formatDate(firstDate) ? `${formatDate(firstDate)} – ${formatDate(lastDate)}` : formatDate(firstDate))
+    : "";
+  const chain = Array.isArray(acc.advance_chain) ? (acc.advance_chain as ChainStep[]) : [];
+  // The Book Accommodation step is completed by whoever booked the stay but
+  // doesn't record a name - fill it in from the booking.
+  const approvalChain = chain.map((s: any) => {
+    const item = workflowStepForPdf(s);
+    if (s.action_type === "DEPT_ACCOMODATION" && s.approved && !item.approverName) item.approverName = acc.booked_by_name || "";
+    return item;
+  });
+
   return {
     scalars: {
       request_id: formatRequestNumber("ACC", acc.id, acc.created_at),
@@ -502,6 +550,14 @@ export async function resolveAccommodationPdfData(id: string): Promise<ResolvedP
       requester_name: acc.requester_name || "",
       department: acc.department || "",
       status: acc.status || "",
+      travel_request: acc.advance_id
+        ? `${formatRequestNumber("ADV", acc.advance_id, acc.advance_created_at)}${acc.advance_sequence_no ? ` (#${acc.advance_sequence_no})` : ""}`
+        : "",
+      travel_type: acc.advance_id ? acc.travel_type_name || "" : "",
+      travel_purpose: acc.advance_purpose || "",
+      travel_route: route,
+      travel_dates: travelDates,
+      booked_by: acc.booked_by_name || "",
       location: acc.location || "",
       provider: acc.provider || "",
       check_in: formatDate(acc.check_in),
@@ -513,7 +569,7 @@ export async function resolveAccommodationPdfData(id: string): Promise<ResolvedP
       rejection_comments: acc.rejection_comments || ""
     },
     tables: {},
-    approvalChain: [],
+    approvalChain,
     meta: { id, requestType: "ACCOMMODATION_REQUEST", generatedAt: new Date().toISOString() }
   };
 }
