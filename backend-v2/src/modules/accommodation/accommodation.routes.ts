@@ -4,7 +4,7 @@ import multer from "multer";
 import { Router } from "express";
 import { z } from "zod";
 import { AuthedRequest, hasFeatureAccess, requireAuth, requireFeatureAccess, requireRole } from "../../lib/auth.js";
-import { isCompensationFinanceSection, isCompensationFinanceUser } from "../../lib/financeAuthority.js";
+import { isCompensationFinanceSection, isCompensationFinanceUser, isMnoAdvanceFinanceStaff } from "../../lib/financeAuthority.js";
 import { badRequest, forbidden, notFound } from "../../lib/errors.js";
 import { query } from "../../lib/db.js";
 import { getNumericSystemSetting, setNumericSystemSetting, SYSTEM_SETTING_KEYS } from "../../lib/systemSettings.js";
@@ -14,7 +14,6 @@ import { advanceWorkflowStep, getAdvanceById } from "../advances/advances.servic
 import { canApproveStep, findPendingAccommodationStep, type ChainStep } from "../../lib/workflowEngine.js";
 import { isCaptureActionType } from "../inbox/inbox.routes.js";
 import { getDelegatedManagerIds } from "../../lib/delegations.js";
-import { getUserGroups } from "../../lib/permissionGroups.js";
 import { notifyAdvanceTask } from "../../lib/notifications.js";
 import { getAdvanceNotificationContext, writeAdvanceAudit } from "../advances/advances.routes.js";
 import { canAccessPdf } from "../../lib/pdf/pdfPermissions.js";
@@ -289,27 +288,10 @@ async function getAccommodationById(id: string) {
 // MNO's workflows send advance capture/payment to also gets the hotels.
 type AccommodationActor = { userId: string; role: string; sectionId?: string | null };
 async function canActOnAccommodation(actor: AccommodationActor, _row?: { advance_request_id: string }): Promise<boolean> {
-  if (actor.role === "ADMIN" || (await isCompensationFinanceSection(actor.sectionId))) return true;
-  return isMnoAdvanceFinanceStaff(actor.userId, actor.role);
+  if (actor.role === "ADMIN" || (await isCompensationFinanceSection(actor.sectionId, actor.userId))) return true;
+  return isMnoAdvanceFinanceStaff(actor.userId);
 }
 
-async function isMnoAdvanceFinanceStaff(userId: string, role: string): Promise<boolean> {
-  const me = (await query<{ division: string | null }>(
-    `SELECT dv.name AS division FROM users u LEFT JOIN divisions dv ON dv.id = u.division_id WHERE u.id = $1`,
-    [userId]
-  ))[0];
-  if (me?.division !== "MNO") return false;
-  const steps = await query<ChainStep>(
-    `SELECT ws.assigned_user_id, ws.assigned_user_ids, ws.approval_group_name, ws.approval_mode, ws.action_type, ws.position_name
-       FROM workflow_steps ws JOIN workflows w ON w.id = ws.workflow_id
-      WHERE ws.is_active AND w.status = 'ACTIVE' AND (w.valid_until IS NULL OR w.valid_until > now())
-        AND w.request_type = 'ADVANCE_REQUEST'
-        AND ws.action_type IN ('MARK_PAID', 'CAPTURE', 'DEPT_CAPTURE')`
-  );
-  if (steps.some((s: any) => s.assigned_user_id === userId || (s.assigned_user_ids || []).includes(userId))) return true;
-  const groups = await getUserGroups(userId);
-  return steps.some((s) => !!s.approval_group_name && groups.includes(s.approval_group_name));
-}
 
 // A non-Treasury viewer (e.g. SEFS's own finance-adjacent staff) can see -
 // but never act on - a booking for their own company: specifically, whoever
@@ -350,12 +332,12 @@ accommodationRouter.get("/", async (req: AuthedRequest, res, next) => {
     if (mine) {
       params.push(req.user!.userId);
       where = "WHERE acc.created_by_id=$1 OR acc.requester_id=$1";
-    } else if (req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId))) {
+    } else if (req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId))) {
       where = "";
     }
     // Otherwise: anyone who booked it (e.g. HR Operations staff, regardless
     // of role), who it's for, or who pays its travel request (filtered below).
-    const restricted = !mine && where === "" && !(req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId)));
+    const restricted = !mine && where === "" && !(req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId)));
 
     const rows = await query<any>(
       `SELECT acc.*,

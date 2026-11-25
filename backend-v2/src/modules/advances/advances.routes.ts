@@ -23,7 +23,7 @@ import { getDepartmentLeadership } from "../../lib/departments.js";
 import { buildAdHocChain, canApproveStep, chainStepToStatus, getPendingGroup, hoursBetween, resolveWorkflowChain, type ChainStep } from "../../lib/workflowEngine.js";
 import { isCaptureActionType } from "../inbox/inbox.routes.js";
 import { getUserGroups } from "../../lib/permissionGroups.js";
-import { getViewerDivisionScope } from "../../lib/divisionScope.js";
+import { getViewerDivisionScope, scopeCompanyFor } from "../../lib/divisionScope.js";
 import { SYSTEM_SETTING_KEYS, getNumericSystemSetting } from "../../lib/systemSettings.js";
 import { DEFAULT_ADVANCE_BACKDATING_GRACE_DAYS } from "../travel/travel.routes.js";
 import { getManagerChainIds } from "../reporting-lines/reporting-lines.routes.js";
@@ -1068,7 +1068,8 @@ advancesRouter.get("/payments", async (req: AuthedRequest, res, next) => {
 
     const classified: any[] = [];
     for (const a of rows) {
-      if (allowedDivisions && !allowedDivisions.includes(a.division)) continue;
+      const scopeCompany = scopeCompanyFor(a.division, a.type);
+      if (allowedDivisions && !(scopeCompany && allowedDivisions.includes(scopeCompany))) continue;
       let paymentStatus: "PENDING" | "PAID" | null = null;
       if (a.status === "PAID") {
         paymentStatus = "PAID";
@@ -1167,7 +1168,7 @@ advancesRouter.get("/:id", async (req: AuthedRequest, res, next) => {
     // chain or the requester's management chain are covered by
     // canViewAdvance below — a bare role match here would let any
     // manager/HOD/EXCO view every advance company-wide, so it isn't used.
-    const canViewDueToRole = (await isCompensationFinanceSection(req.user!.sectionId)) && adv.status === "APPROVED";
+    const canViewDueToRole = (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId)) && adv.status === "APPROVED";
     if (!canViewDueToRole) {
       const managerChainIds = await getManagerChainIds(adv.requester_id);
       const delegatedManagerIds = await getDelegatedManagerIds(req.user!.userId, "ADVANCE_REQUEST");
@@ -2400,7 +2401,7 @@ advancesRouter.post("/:id/mark-paid", async (req: AuthedRequest, res, next) => {
           const finalStep = chain[chain.length - 1];
           if (finalStep?.approver_id === req.user!.userId) isFinalStepAuthorized = true;
         }
-        if (role !== "ADMIN" && !(await isCompensationFinanceSection(req.user!.sectionId)) && !isFinalStepAuthorized) {
+        if (role !== "ADMIN" && !(await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId)) && !isFinalStepAuthorized) {
           throw forbidden("Only Finance can mark an advance as paid");
         }
         status = nextStatusOrThrow(locked.status, "MARK_PAID");
@@ -2521,7 +2522,7 @@ advancesRouter.post("/:id/recall-payment", async (req: AuthedRequest, res, next)
     if (role !== "ADMIN") {
       const eligible = markPaidStep
         ? await canApproveStep(markPaidStep, req.user!.userId, role, undefined, req.user!.sectionId)
-        : await isCompensationFinanceSection(req.user!.sectionId);
+        : await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId);
       if (!eligible) throw forbidden("You are not eligible to recall this payment.");
     }
 

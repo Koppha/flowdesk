@@ -291,7 +291,7 @@ export async function canViewClaim(args: { role: string; sectionId?: string | nu
   // now sit with Finance/HR/EXCO/Managers awaiting (or having completed)
   // settlement — those are the same roles allowedInboxForRole lists this
   // status for, so let them view it.
-  if (POST_CHAIN_STATUSES.includes(args.status || "") && ((await isCompensationFinanceSection(args.sectionId)) || ["MANAGER", "EXCO"].includes(args.role))) {
+  if (POST_CHAIN_STATUSES.includes(args.status || "") && ((await isCompensationFinanceSection(args.sectionId, args.userId)) || ["MANAGER", "EXCO"].includes(args.role))) {
     return true;
   }
   // HR Operations retains view access to a claim they closed (and so may
@@ -543,7 +543,7 @@ claimsRouter.get("/:id", async (req: AuthedRequest, res, next) => {
     const lastChainStep = (claim.approval_chain as ChainStep[] | null)?.[(claim.approval_chain?.length ?? 1) - 1];
     const canSeeTreasuryDetail =
       req.user!.role === "ADMIN" ||
-      (await isCompensationFinanceSection(req.user!.sectionId)) ||
+      (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId)) ||
       (lastChainStep ? await isRoundRobinCandidate(lastChainStep, req.user!.userId, req.user!.role) : false);
     const shaped: any = { ...claim };
     if (!canSeeTreasuryDetail) {
@@ -1306,7 +1306,7 @@ claimsRouter.post("/:id/rollback", requireAuth, async (req: AuthedRequest, res, 
     // straight back to DRAFT from here, same as canViewClaim's Finance
     // access. Deliberately not limited to pre-settlement statuses: a
     // claim settled/completed in error still needs a way back to draft.
-    const isFinanceCorrection = POST_CHAIN_STATUSES.includes(claim.status) && (role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId)));
+    const isFinanceCorrection = POST_CHAIN_STATUSES.includes(claim.status) && (role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId)));
 
     if (!isFinanceCorrection) {
       if (!claim.approval_chain?.length) {
@@ -1373,7 +1373,7 @@ claimsRouter.post("/:id/cancel", requireAuth, async (req: AuthedRequest, res, ne
     if (["CANCELLED", "REJECTED"].includes(claim.status)) throw badRequest(`This clearance is already ${String(claim.status).toLowerCase()}.`);
 
     const role = req.user!.role;
-    if (role !== "ADMIN" && !(await isCompensationFinanceSection(req.user!.sectionId))) {
+    if (role !== "ADMIN" && !(await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId))) {
       throw forbidden("Only Finance/Treasury or ADMIN can cancel a clearance.");
     }
 

@@ -181,7 +181,7 @@ refundableRouter.get("/", async (req: AuthedRequest, res, next) => {
     // every company (unlike Advance capture, which each company's own
     // finance team handles for itself) - see the matching comment in
     // deductions.routes.ts.
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId));
+    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
     const allowedDivisions = isFinanceAuthority ? null : await getViewerDivisionScope(req.user!.userId, false);
     const rows = await query<RefundableRow & Record<string, any>>(`${LIST_QUERY} ORDER BY c.closed_at DESC NULLS LAST, c.created_at DESC`);
     const scoped = allowedDivisions ? rows.filter((r) => r.division_name && allowedDivisions.includes(r.division_name)) : rows;
@@ -212,7 +212,7 @@ refundableRouter.get("/", async (req: AuthedRequest, res, next) => {
 // same view-vs-act split used for Deductions, Payments and Capture Inbox.
 refundableRouter.patch("/:id/refunded", async (req: AuthedRequest, res, next) => {
   try {
-    if (req.user!.role !== "ADMIN" && !(await isCompensationFinanceSection(req.user!.sectionId))) {
+    if (req.user!.role !== "ADMIN" && !(await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId))) {
       throw forbidden("Only Finance can record a refund");
     }
     const existing = (await query<{ id: string }>(

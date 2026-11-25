@@ -23,3 +23,12 @@ export async function getViewerDivisionScope(userId: string, isAdmin: boolean): 
   const division = rows[0]?.division ?? null;
   return division ? DIVISION_SCOPE_GROUPS[division] ?? null : null;
 }
+
+// Salary advances are captured and paid by MNO's Treasury for every company
+// (MNO, SEFS, HigherLife) - so for company scoping they count as MNO's: MNO
+// Treasury sees SEFS/HigherLife salary advances in its queues, and SEFS's
+// own Finance Operations team doesn't. (A SEFS salary advance used to wait
+// on MNO Treasury's Mark Paid step while being hidden from its Payments page.)
+export function scopeCompanyFor(division: string | null | undefined, advanceType: string | null | undefined): string | null {
+  return String(advanceType || "").toUpperCase() === "SALARY" ? "MNO" : division ?? null;
+}

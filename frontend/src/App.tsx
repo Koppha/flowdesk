@@ -3525,7 +3525,21 @@ export default function App() {
         // this step" is not a reliable done-signal for it the way it is for
         // every other step. Without this guard, an unbooked accommodation
         // step showed as done/"Booked" once payment went through.
-        const isDone   = terminalDone || stepApproved || (currentStepIdx > idx && !step.requires_accommodation);
+        //
+        // APPROVED means "approved, ready to pay" - not that every step is
+        // done. Treating it as done showed the Mark Paid step as "Paid" (and
+        // an unbooked accommodation step as "Booked" by "System") while the
+        // payment was still outstanding (PROD #801, Nov 2026). So:
+        //  - Mark Paid is done only once the advance is PAID (or the step is
+        //    recorded as approved);
+        //  - an accommodation step is done only once it's actually booked;
+        //  - every other step as before.
+        const isPayStep = step.action_type === "MARK_PAID";
+        const isAccommodationStep = Boolean(step.requires_accommodation) || step.action_type === "DEPT_ACCOMODATION";
+        const isDone = stepApproved
+          || (isPayStep ? currentStatus === "PAID"
+            : isAccommodationStep ? false
+            : terminalDone || currentStepIdx > idx);
         const isActive = !terminalFailed && !isDone && pendingStage.has(idx);
         const isSkipped = step.skipIfUnassigned && !step.approver_name && !stepApproved;
         // "Team: X" steps are approvable by any member of that group, not the
@@ -3540,12 +3554,12 @@ export default function App() {
         const label = !isTeamGroup && step.approver_title
           ? step.approver_title
           : step.position_name ? displayOrgGroupName(step.position_name) : step.approver_title;
-        const actorName = isTeamGroup ? "" : (approveEvent?.actor_name || step.approver_name || "");
+        const actorName = isTeamGroup ? "" : ((isPayStep && isDone ? paidEvent?.actor_name : null) || approveEvent?.actor_name || step.approver_name || "");
         stages.push({
           key: `step-${idx}`,
           label,
           state: isSkipped ? "done" : terminalFailed && isActive ? "danger" : isActive ? "active" : isDone ? "done" : "waiting",
-          date: approveEvent?.created_at || "",
+          date: (isPayStep && isDone ? paidEvent?.created_at || advance?.paid_at : null) || approveEvent?.created_at || (isDone && step.approved_at) || "",
           actor: actorName,
           status: isSkipped ? "Skipped (no approver assigned)" : isActive ? "In Progress" : isDone ? stepDoneStatusLabel(step.action_type) : "Waiting",
           tooltip: isSkipped ? "This step was automatically skipped because no approver was assigned and the step is configured to skip if unassigned." : undefined

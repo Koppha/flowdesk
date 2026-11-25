@@ -8,7 +8,7 @@ import { query } from "../../lib/db.js";
 import { getDelegatedManagerIds, getActiveDelegationsWithTypes } from "../../lib/delegations.js";
 import { canApproveStep, getPendingGroup, findPendingAccommodationStep, isRoundRobinCandidate, type ChainStep } from "../../lib/workflowEngine.js";
 import { getUserGroups } from "../../lib/permissionGroups.js";
-import { getViewerDivisionScope } from "../../lib/divisionScope.js";
+import { getViewerDivisionScope, scopeCompanyFor } from "../../lib/divisionScope.js";
 import { canViewAdvance } from "../advances/advances.routes.js";
 import { canViewClaim } from "../claims/claims.routes.js";
 import { getManagerChainIds } from "../reporting-lines/reporting-lines.routes.js";
@@ -40,9 +40,9 @@ type InboxRule =
       advance_type?: string;
     }>;
 
-async function allowedInboxForUser(role: Role, sectionId?: string | null): Promise<InboxRule | null> {
+async function allowedInboxForUser(role: Role, sectionId?: string | null, userId?: string | null): Promise<InboxRule | null> {
   const base = allowedInboxForRole(role);
-  if (!(await isCompensationFinanceSection(sectionId)) || role === "FINANCE") return base;
+  if (!(await isCompensationFinanceSection(sectionId, userId)) || role === "FINANCE") return base;
   const finance = allowedInboxForRole("FINANCE");
   if (base === "ALL" || finance === "ALL") return "ALL";
   const baseArr = base ? (Array.isArray(base) ? base : [base]) : [];
@@ -201,7 +201,7 @@ inboxRouter.get("/", async (req: AuthedRequest, res, next) => {
         d.managerId === managerId && (d.requestTypes.length === 0 || d.requestTypes.includes("CUSTOM_WORKFLOW") || d.requestTypes.includes(typeCode || ""))
       );
     const effectiveRole = delegatedManagerIds.length > 0 && role !== "MANAGER" ? "MANAGER" : role;
-    const rule = await allowedInboxForUser(effectiveRole, req.user!.sectionId);
+    const rule = await allowedInboxForUser(effectiveRole, req.user!.sectionId, req.user!.userId);
 
     // Names for every manager this user is delegated by, across both the
     // advance/claim delegation set and the (possibly different) custom-request
@@ -674,7 +674,8 @@ inboxRouter.get("/", async (req: AuthedRequest, res, next) => {
       );
       for (const a of rows) {
         if (items.some((i: any) => i.id === a.id)) continue;
-        if (allowedDivisions && !allowedDivisions.includes(a.division)) continue;
+        const scopeCompany = scopeCompanyFor(a.division, a.type);
+        if (allowedDivisions && !(scopeCompany && allowedDivisions.includes(scopeCompany))) continue;
         const chain = a.approval_chain as ChainStep[];
         const captureStep = chain.find((s) => isCaptureActionType(s.action_type));
         if (!captureStep) continue;
@@ -777,7 +778,7 @@ inboxRouter.get("/", async (req: AuthedRequest, res, next) => {
     // to ensure no Accommodation tab is hidden when records exist.
     const loadAccommodationItems = async () => {
       const isAdmin = rule === "ALL";
-      const canAct = isAdmin || (await isCompensationFinanceSection(req.user!.sectionId));
+      const canAct = isAdmin || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
       const captureViewOnly = !canAct && (await hasFeatureAccess(req.user!.userId, effectiveRole, "capture", ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"]));
       const rows = await query<any>(
         `SELECT acc.id, acc.status, acc.amount, acc.location, acc.provider,

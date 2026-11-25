@@ -13,7 +13,7 @@ import { getClaimNotificationContext, paybackReviewStep, writeClaimAudit } from 
 import { isTreasuryActor } from "../treasury/treasury.routes.js";
 import { withTripDetails } from "../../lib/clearanceTrip.js";
 import { canAccessDeductions } from "../../lib/deductionsPermissions.js";
-import { getViewerDivisionScope } from "../../lib/divisionScope.js";
+import { getViewerDivisionScope, scopeCompanyFor } from "../../lib/divisionScope.js";
 import { clearanceDueSql, isUnclearedSql, TODAY_SQL } from "../../lib/clearanceDue.js";
 import { formatRequestNumber } from "../../lib/pdf/pdfHelpers.js";
 import { acceptedRepayments, cents, ensureSalaryAdvanceColumns, maseruMonth, salaryAdvanceAmount, salaryAdvancePlan, salaryAdvanceSchedule } from "../../lib/salaryAdvances.js";
@@ -158,13 +158,13 @@ deductionsRouter.use("/salary-advances", salaryAdvancesReportRouter);
 // Recording "paid in full" (and undoing it) is Finance's: ADMIN or a
 // compensation-finance section, as for recording refunds.
 async function canRecordSalarySettlement(req: AuthedRequest) {
-  return req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId));
+  return req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
 }
 
 salaryAdvancesReportRouter.get("/", async (req: AuthedRequest, res, next) => {
   try {
     await ensureSalaryAdvanceColumns();
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId));
+    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
     const allowedDivisions = isFinanceAuthority ? null : await getViewerDivisionScope(req.user!.userId, false);
     const rows = await query<any>(
       `SELECT ar.id, ar.created_at, ar.submitted_at, ar.status::text AS status,
@@ -185,7 +185,8 @@ salaryAdvancesReportRouter.get("/", async (req: AuthedRequest, res, next) => {
         ORDER BY coalesce(ar.submitted_at, ar.created_at) DESC`
     );
     const thisMonth = maseruMonth(new Date());
-    const scoped = rows.filter((r) => !allowedDivisions || (r.division_name && allowedDivisions.includes(r.division_name)));
+    // Salary advances count as MNO's for scoping - MNO Treasury handles every company's (divisionScope.ts).
+    const scoped = rows.filter((r) => !allowedDivisions || allowedDivisions.includes(scopeCompanyFor(r.division_name, "SALARY") as string));
     // Accepted repayments shorten the plan; the installment stays (lib/salaryAdvances.ts).
     const accepted = await acceptedRepayments(scoped.map((r) => r.id));
     const pendingRows = await query<{ advance_id: string; n: string; s: string }>(
@@ -409,7 +410,7 @@ const UNCLEARED_ADVANCES_QUERY = `
 
 viewClearancesRouter.get("/", async (req: AuthedRequest, res, next) => {
   try {
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId));
+    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
     const allowedDivisions = isFinanceAuthority ? null : await getViewerDivisionScope(req.user!.userId, false);
     const claims = await query<DeductionRow & { status: string }>(`${ALL_CLEARANCES_QUERY} ORDER BY c.updated_at DESC`);
     const uncleared = await query<DeductionRow & { status: string }>(UNCLEARED_ADVANCES_QUERY);
@@ -451,7 +452,7 @@ viewClearancesRouter.post("/:id/payback-proof/:proofId/query", async (req: Authe
       [req.params.id]
     ))[0];
     if (!claim) throw notFound("Clearance not found");
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId));
+    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
     if (!isFinanceAuthority) {
       const allowedDivisions = await getViewerDivisionScope(req.user!.userId, false);
       if (allowedDivisions && !(claim.division_name && allowedDivisions.includes(claim.division_name))) throw forbidden();
@@ -533,7 +534,7 @@ viewClearancesRouter.get("/:id/payback-proof/:proofId/file", async (req: AuthedR
       [req.params.proofId, req.params.id]
     ))[0];
     if (!row) throw notFound("Payback proof not found");
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId));
+    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
     if (!isFinanceAuthority) {
       const allowedDivisions = await getViewerDivisionScope(req.user!.userId, false);
       if (allowedDivisions && !(row.division_name && allowedDivisions.includes(row.division_name))) throw forbidden();
@@ -566,7 +567,7 @@ deductionsRouter.get("/", async (req: AuthedRequest, res, next) => {
     // with view-only module access (e.g. a company's own finance-adjacent
     // staff granted visibility but not the is_compensation_finance flag)
     // still only sees their own company's rows.
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId));
+    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
     const allowedDivisions = isFinanceAuthority ? null : await getViewerDivisionScope(req.user!.userId, false);
     const rows = await query<DeductionRow>(`${LIST_QUERY} ORDER BY c.closed_at DESC NULLS LAST, c.created_at DESC`);
     const items = await withTripDetails(allowedDivisions ? rows.filter((r) => r.division_name && allowedDivisions.includes(r.division_name)) : rows);
@@ -582,7 +583,7 @@ deductionsRouter.get("/", async (req: AuthedRequest, res, next) => {
 // same view-vs-act split used for Payments and Capture Inbox.
 deductionsRouter.patch("/:id/deducted", async (req: AuthedRequest, res, next) => {
   try {
-    if (req.user!.role !== "ADMIN" && !(await isCompensationFinanceSection(req.user!.sectionId))) {
+    if (req.user!.role !== "ADMIN" && !(await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId))) {
       throw forbidden("Only Finance can record a deduction");
     }
     const existing = (await query<{ id: string }>(`SELECT id FROM clearance_claims WHERE id=$1 AND status='CLOSED'`, [req.params.id]))[0];

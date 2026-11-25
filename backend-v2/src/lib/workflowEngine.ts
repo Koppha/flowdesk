@@ -976,7 +976,7 @@ export async function canApproveStep(
   // else has no role-based fallback. A step with no org-structure approver
   // simply has no one who can act on it until it's assigned a person or
   // department.
-  if (step.position_type_code === "FINANCE") return isCompensationFinanceSection(userSectionId);
+  if (step.position_type_code === "FINANCE") return isCompensationFinanceSection(userSectionId, userId);
   return false;
 }
 

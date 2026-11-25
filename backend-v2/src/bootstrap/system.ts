@@ -1351,9 +1351,10 @@ async function seedComputerRequestType() {
     { key: "request_type", label: "Type of Request", type: "select", required: true, options: [
       { label: "New", value: "NEW" }, { label: "Replacement", value: "REPLACEMENT" }, { label: "Upgrade", value: "UPGRADE" }
     ] },
-    // Written by the requester's supervisor (or manager) - the first approval
-    // step, "Requester's Manager" - when they approve, not by the requester.
-    { key: "justification", label: "Justification by Supervisor", type: "textarea", required: true, filled_at_step: 0,
+    // Written by the requester when submitting (Nov 2026; it used to be the
+    // supervisor's, filled at the "Requester's Manager" step). The manager
+    // reads it and can comment on it when approving.
+    { key: "justification", label: "Justification", type: "textarea", required: true,
       placeholder: "Include information about how the computer will be used. If requesting high-end specifications, be explicit about the function that requires and justifies the cost." }
   ];
   await query(`ALTER TABLE request_type_fields ADD COLUMN IF NOT EXISTS filled_at_step integer`);
