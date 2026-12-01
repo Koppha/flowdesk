@@ -2349,7 +2349,8 @@ const FEATURE_KEYS = [
   "claims_sla_report", "advance_recovery_settings", "manager_delegations", "deductions", "refundable",
   "payments", "capture", "clearance_status_report",
   "accommodation", "hr_operations_review",
-  "overtime_request", "overtime_claim", "treasury_processing", "payback_query"
+  "overtime_request", "overtime_claim", "treasury_processing", "payback_query",
+  "finance_lists_all_companies"
 ] as const;
 
 const FEATURE_DEFAULTS: Record<string, string[]> = {
@@ -2395,7 +2396,10 @@ const FEATURE_DEFAULTS: Record<string, string[]> = {
   treasury_processing:   ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
   // View Clearances + its Query (payback proof) button, for people who aren't
   // on the Deductions row - see canViewClearances in deductions.routes.ts.
-  payback_query:         ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"]
+  payback_query:         ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
+  // Every company's rows on Deductions / Refundable / View Clearances /
+  // Salary Advances report, not just the viewer's own (lib/financeListScope.ts).
+  finance_lists_all_companies: ["ADMIN"]
 };
 
 // Permissions / workflow steps that name a group nobody is in (they reach

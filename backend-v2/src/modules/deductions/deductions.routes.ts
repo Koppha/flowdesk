@@ -13,7 +13,8 @@ import { getClaimNotificationContext, paybackReviewStep, writeClaimAudit } from 
 import { isTreasuryActor } from "../treasury/treasury.routes.js";
 import { withTripDetails } from "../../lib/clearanceTrip.js";
 import { canAccessDeductions } from "../../lib/deductionsPermissions.js";
-import { getViewerDivisionScope, scopeCompanyFor } from "../../lib/divisionScope.js";
+import { scopeCompanyFor } from "../../lib/divisionScope.js";
+import { financeListScope } from "../../lib/financeListScope.js";
 import { clearanceDueSql, isUnclearedSql, TODAY_SQL } from "../../lib/clearanceDue.js";
 import { formatRequestNumber } from "../../lib/pdf/pdfHelpers.js";
 import { acceptedRepayments, cents, ensureSalaryAdvanceColumns, maseruMonth, salaryAdvanceAmount, salaryAdvancePlan, salaryAdvanceSchedule } from "../../lib/salaryAdvances.js";
@@ -164,8 +165,7 @@ async function canRecordSalarySettlement(req: AuthedRequest) {
 salaryAdvancesReportRouter.get("/", async (req: AuthedRequest, res, next) => {
   try {
     await ensureSalaryAdvanceColumns();
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
-    const allowedDivisions = isFinanceAuthority ? null : await getViewerDivisionScope(req.user!.userId, false);
+    const allowedDivisions = await financeListScope(req);
     const rows = await query<any>(
       `SELECT ar.id, ar.created_at, ar.submitted_at, ar.status::text AS status,
               ar.requested_total, ar.approved_total, ar.payback_months, ar.salary_month, ar.purpose,
@@ -410,8 +410,7 @@ const UNCLEARED_ADVANCES_QUERY = `
 
 viewClearancesRouter.get("/", async (req: AuthedRequest, res, next) => {
   try {
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
-    const allowedDivisions = isFinanceAuthority ? null : await getViewerDivisionScope(req.user!.userId, false);
+    const allowedDivisions = await financeListScope(req);
     const claims = await query<DeductionRow & { status: string }>(`${ALL_CLEARANCES_QUERY} ORDER BY c.updated_at DESC`);
     const uncleared = await query<DeductionRow & { status: string }>(UNCLEARED_ADVANCES_QUERY);
     // Uncleared advances first: they're the ones needing chasing.
@@ -452,11 +451,8 @@ viewClearancesRouter.post("/:id/payback-proof/:proofId/query", async (req: Authe
       [req.params.id]
     ))[0];
     if (!claim) throw notFound("Clearance not found");
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
-    if (!isFinanceAuthority) {
-      const allowedDivisions = await getViewerDivisionScope(req.user!.userId, false);
-      if (allowedDivisions && !(claim.division_name && allowedDivisions.includes(claim.division_name))) throw forbidden();
-    }
+    const allowedDivisions = await financeListScope(req);
+    if (allowedDivisions && !(claim.division_name && allowedDivisions.includes(claim.division_name))) throw forbidden();
     if (!QUERYABLE_CLAIM_STATUSES.includes(claim.status)) {
       throw badRequest("This payback can only be queried while it's with HR Operations or awaiting Treasury reconciliation");
     }
@@ -534,11 +530,8 @@ viewClearancesRouter.get("/:id/payback-proof/:proofId/file", async (req: AuthedR
       [req.params.proofId, req.params.id]
     ))[0];
     if (!row) throw notFound("Payback proof not found");
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
-    if (!isFinanceAuthority) {
-      const allowedDivisions = await getViewerDivisionScope(req.user!.userId, false);
-      if (allowedDivisions && !(row.division_name && allowedDivisions.includes(row.division_name))) throw forbidden();
-    }
+    const allowedDivisions = await financeListScope(req);
+    if (allowedDivisions && !(row.division_name && allowedDivisions.includes(row.division_name))) throw forbidden();
     const localPath = await ensureLocalFile(row.file_path);
     if (!localPath) throw notFound("This proof's file is missing");
 
@@ -567,8 +560,7 @@ deductionsRouter.get("/", async (req: AuthedRequest, res, next) => {
     // with view-only module access (e.g. a company's own finance-adjacent
     // staff granted visibility but not the is_compensation_finance flag)
     // still only sees their own company's rows.
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
-    const allowedDivisions = isFinanceAuthority ? null : await getViewerDivisionScope(req.user!.userId, false);
+    const allowedDivisions = await financeListScope(req);
     const rows = await query<DeductionRow>(`${LIST_QUERY} ORDER BY c.closed_at DESC NULLS LAST, c.created_at DESC`);
     const items = await withTripDetails(allowedDivisions ? rows.filter((r) => r.division_name && allowedDivisions.includes(r.division_name)) : rows);
     return res.json({ items });

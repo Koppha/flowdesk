@@ -6,7 +6,7 @@ import { badRequest, forbidden, notFound } from "../../lib/errors.js";
 import { query } from "../../lib/db.js";
 import { withTripDetails } from "../../lib/clearanceTrip.js";
 import { canAccessRefundable } from "../../lib/refundablePermissions.js";
-import { getViewerDivisionScope } from "../../lib/divisionScope.js";
+import { financeListScope } from "../../lib/financeListScope.js";
 import type { ChainStep } from "../../lib/workflowEngine.js";
 import { paybackReviewStep } from "../claims/claims.routes.js";
 import { startRefundReviewReminders } from "../../lib/refundReviewReminders.js";
@@ -181,8 +181,7 @@ refundableRouter.get("/", async (req: AuthedRequest, res, next) => {
     // every company (unlike Advance capture, which each company's own
     // finance team handles for itself) - see the matching comment in
     // deductions.routes.ts.
-    const isFinanceAuthority = req.user!.role === "ADMIN" || (await isCompensationFinanceSection(req.user!.sectionId, req.user!.userId));
-    const allowedDivisions = isFinanceAuthority ? null : await getViewerDivisionScope(req.user!.userId, false);
+    const allowedDivisions = await financeListScope(req);
     const rows = await query<RefundableRow & Record<string, any>>(`${LIST_QUERY} ORDER BY c.closed_at DESC NULLS LAST, c.created_at DESC`);
     const scoped = allowedDivisions ? rows.filter((r) => r.division_name && allowedDivisions.includes(r.division_name)) : rows;
     // Names of the HR Operations reviewers the waiting refunds are assigned to.
