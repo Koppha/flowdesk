@@ -186,8 +186,11 @@ async function claimTravelType(code: string | null | undefined) {
 }
 
 async function syncClaimTripsFromAdvance(claimId: string, linkedAdvanceId: string) {
-  const advanceLines = await query<{ line_date: string; location: string | null; lunch: string; dinner: string; meals_count: string | null }>(
-    `SELECT line_date, location, lunch, dinner, meals_count
+  // Breakfast too: a first-day line is breakfast + lunch + dinner. Leaving
+  // it out turned a M450 day into M300 and the employee "owed" M150 back
+  // (Dec 2026, a SEFS Maseru -> Butha-Buthe clearance).
+  const advanceLines = await query<{ line_date: string; location: string | null; breakfast: string | null; lunch: string; dinner: string; meals_count: string | null }>(
+    `SELECT line_date, location, breakfast, lunch, dinner, meals_count
        FROM advance_lines
       WHERE advance_request_id=$1
       ORDER BY line_date`,
@@ -212,20 +215,22 @@ async function syncClaimTripsFromAdvance(claimId: string, linkedAdvanceId: strin
       // so settlement keeps the same per-day breakdown as before, instead
       // of collapsing a multi-day trip into a single dated line.
       const dayCount = isDailyRateAdvance ? Math.max(1, Number(line.meals_count) || 1) : 1;
+      const perDayBreakfast = Number(line.breakfast || 0) / dayCount;
       const perDayLunch = Number(line.lunch || 0) / dayCount;
       const perDayDinner = Number(line.dinner || 0) / dayCount;
-      const perDayTotal = perDayLunch + perDayDinner;
+      const perDayTotal = perDayBreakfast + perDayLunch + perDayDinner;
       for (let day = 0; day < dayCount; day++) {
         const tripDate = day === 0 ? line.line_date : new Date(new Date(line.line_date).getTime() + day * 86400000).toISOString().slice(0, 10);
         await client.query(
           `INSERT INTO claim_trips
            (clearance_claim_id, trip_date, from_place, to_place, depart_time, arrive_time, km_travelled, petrol_allowance,
             breakfast, lunch, dinner, other_expenses, purpose, line_total)
-           VALUES ($1,$2,$3,null,null,null,0,0,0,$4,$5,0,null,$6)`,
+           VALUES ($1,$2,$3,null,null,null,0,0,$4,$5,$6,0,null,$7)`,
           [
             claimId,
             tripDate,
             line.location ?? null,
+            perDayBreakfast,
             perDayLunch,
             perDayDinner,
             perDayTotal
@@ -236,7 +241,7 @@ async function syncClaimTripsFromAdvance(claimId: string, linkedAdvanceId: strin
   });
 
   const claimTotal = Number(
-    advanceLines.reduce((sum, line) => sum + Number(line.lunch || 0) + Number(line.dinner || 0), 0).toFixed(2)
+    advanceLines.reduce((sum, line) => sum + Number(line.breakfast || 0) + Number(line.lunch || 0) + Number(line.dinner || 0), 0).toFixed(2)
   );
   return { claimTotal };
 }
