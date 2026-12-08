@@ -138,7 +138,7 @@ viewClearancesRouter.use(async (req: AuthedRequest, _res, next) => {
 deductionsRouter.use("/all-clearances", viewClearancesRouter);
 
 // ── Salary Advances report (Finance) ──────────────────────────────────────
-// Every salary advance with its repayment plan. Same audience and company
+// Every PAID salary advance with its repayment plan. Same audience and company
 // scoping as View Clearances. Deductions start in the pay cycle AFTER the
 // month it was requested (requested in November -> first deduction in
 // December), one installment a month for the payback period: amount /
@@ -181,7 +181,9 @@ salaryAdvancesReportRouter.get("/", async (req: AuthedRequest, res, next) => {
          JOIN users u ON u.id = ar.requester_id
          LEFT JOIN users pf ON pf.id = ar.salary_paid_in_full_by_id
          LEFT JOIN divisions dv ON dv.id = u.division_id
-        WHERE ar.type = 'SALARY' AND ar.status <> 'DRAFT'
+        -- Only once paid out: requests still in approval / capture / payment
+        -- (or rejected) aren't salary advances yet, so they don't show here.
+        WHERE ar.type = 'SALARY' AND ar.status = 'PAID'
         ORDER BY coalesce(ar.submitted_at, ar.created_at) DESC`
     );
     const thisMonth = maseruMonth(new Date());

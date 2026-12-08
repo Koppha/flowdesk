@@ -6,7 +6,7 @@ import { API, getToken } from "./api";
 import { showNotice } from "./alerts";
 import { formatMoney } from "./constants";
 import {
-  ArrowUpDown, Banknote, Building2, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FolderSearch, Hourglass, Users, Wallet
+  ArrowUpDown, Banknote, Building2, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FolderSearch, Users, Wallet
 } from "lucide-react";
 import {
   BusinessUnitTabs, ColumnChooser, FilterField, FinanceEmptyState, FinanceFilterBar, FinanceKpiRow, FinanceKpiTile, FinancePageHeader, SearchField,
@@ -71,12 +71,14 @@ const STATUS: Record<string, { label: string; bg: string; color: string }> = {
 };
 const DEDUCTION: Record<string, string> = { NOT_STARTED: "Not started", DEDUCTING: "Deducting", COMPLETED: "Completed", PAID_IN_FULL: "Paid in full" };
 
-// Status filter groups.
-const STATUS_FILTERS: Array<{ value: string; label: string; match: (s: string) => boolean }> = [
+// Status filter groups. Only paid salary advances reach this report, so the
+// status is where the deductions are.
+const STATUS_FILTERS: Array<{ value: string; label: string; match: (i: { deduction_status: string | null }) => boolean }> = [
   { value: "ALL", label: "All statuses", match: () => true },
-  { value: "PAID", label: "Paid", match: (s) => s === "PAID" },
-  { value: "IN_APPROVAL", label: "In approval / awaiting payment", match: (s) => ["SUBMITTED", "COUNTERSIGNED", "HR_OFFICER", "APPROVED"].includes(s) },
-  { value: "REJECTED", label: "Rejected / cancelled", match: (s) => ["REJECTED", "CANCELLED"].includes(s) }
+  { value: "NOT_STARTED", label: "Deductions not started", match: (i) => i.deduction_status === "NOT_STARTED" },
+  { value: "DEDUCTING", label: "Deducting", match: (i) => i.deduction_status === "DEDUCTING" },
+  { value: "COMPLETED", label: "Deductions completed", match: (i) => i.deduction_status === "COMPLETED" },
+  { value: "PAID_IN_FULL", label: "Paid in full", match: (i) => i.deduction_status === "PAID_IN_FULL" }
 ];
 
 function monthLabel(ym: string | null | undefined) {
@@ -312,7 +314,7 @@ export default function SalaryAdvancesReport() {
     const st = STATUS_FILTERS.find((f) => f.value === statusFilter) || STATUS_FILTERS[0];
     const q = search.trim().toLowerCase();
     return inCompany.filter((i) => {
-      if (!st.match(i.status)) return false;
+      if (!st.match(i)) return false;
       if (deductionMonth && !(i.status === "PAID" && installmentIn(i, deductionMonth) > 0)) return false;
       if (q && ![i.employee_name, i.employee_no, i.org_division, i.department_name, i.reference, i.purpose].some((v) => (v || "").toLowerCase().includes(q))) return false;
       return true;
@@ -362,8 +364,7 @@ export default function SalaryAdvancesReport() {
       outstanding: paid.reduce((t, i) => t + (i.balance || 0), 0),
       monthTotal: paid.reduce((t, i) => t + installmentIn(i, m), 0),
       monthPeople: paid.filter((i) => installmentIn(i, m) > 0).length,
-      month: m,
-      inApproval: inCompany.filter((i) => ["SUBMITTED", "COUNTERSIGNED", "HR_OFFICER", "APPROVED"].includes(i.status)).length
+      month: m
     };
   }, [inCompany, deductionMonth, thisMonth]);
 
@@ -449,7 +450,6 @@ export default function SalaryAdvancesReport() {
         <FinanceKpiTile icon={Wallet} tint="#dbeafe" color="#1e40af" label="Paid out" value={money(stats.paidTotal)} sub={`${stats.paidCount} salary advance${stats.paidCount === 1 ? "" : "s"}`} />
         <FinanceKpiTile icon={Banknote} tint="#fef3c7" color="#92400e" label="Still to deduct" value={money(stats.outstanding)} sub="By the repayment schedule" />
         <FinanceKpiTile icon={CalendarClock} tint="#d1fae5" color="#065f46" label={`Deduct in ${monthLabel(stats.month)}`} value={money(stats.monthTotal)} sub={`${stats.monthPeople} employee${stats.monthPeople === 1 ? "" : "s"}`} />
-        <FinanceKpiTile icon={Hourglass} tint="#f1f5f9" color="#475569" label="In approval / awaiting payment" value={stats.inApproval} />
       </FinanceKpiRow>
 
       <BusinessUnitTabs value={company} onChange={(v) => { setCompany(v); setPage(1); }} counts={companyCounts} icon={Building2} allIcon={Users} />
