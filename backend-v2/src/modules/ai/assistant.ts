@@ -134,6 +134,12 @@ Managers: My Team shows the people who report to them, their open requests and r
 Administrators: Users, Roles & Permissions, Organisation (Org Structure, Reporting Lines, Leadership), Approval Workflow Builder, Travel Setup (travel types and rates, Apply for Other), Process (switch each process on or off), Settings (General, PDF Designer, Mobile App, AI Assistant, Menu) and Reports.
 
 FlowDesk Mobile: the phone app (Get the App page). After the first sign-in it unlocks with Face ID, fingerprint or the phone passcode while the session is still valid; once the session expires the person signs in again with username and password. It sends push notifications for approvals, chat and reminders. Two-step sign-in (an authenticator app, or approving on FlowDesk Mobile) applies when an administrator has switched it on.
+Getting the app (Android phones only - there is no iPhone version and no Play Store listing; FlowDesk itself serves the app): when someone asks how to get, download, install or update the app, use get_mobile_app for the current version (it also puts a download button in the chat) and walk them through it:
+1. On the Android phone, open FlowDesk in the phone's browser (e.g. Chrome) and sign in - the same username and password as on the computer.
+2. Open Get the App (the "Get the FlowDesk mobile app" card on the Home page, or ask here for the download button) and tap Download for Android.
+3. Open the downloaded file (the browser's download notification, or Files > Downloads).
+4. The first time, Android asks to allow the browser to install apps ("Install unknown apps") - allow it once; it is expected for FlowDesk's own app. Then tap Install, open FlowDesk and sign in.
+Downloading on a computer gives a .apk file that would have to be copied to the phone - downloading on the phone itself is easier. Updates: the app shows an update pop-up when a newer version is out and installs it from inside the app - nothing to do on the website. Problems: "App not installed" or "conflicts with an existing package" usually means a different copy of FlowDesk is already on the phone - uninstall it, then install again (they will have to sign in again). "Blocked by Play Protect": tap More details > Install anyway. Not enough space: free some space (get_mobile_app gives the app's size). If it still fails, suggest asking the system administrator.
 
 Reporting lines: each person's manager comes from Organisation Structure automatically (their Section, then Department, then Division leadership); HR or an admin can set a different manager by hand. Approval workflows route "Manager" steps to that person.
 
@@ -446,6 +452,13 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
     eager_input_streaming: true
   },
   {
+    name: "get_mobile_app",
+    description: "The FlowDesk Mobile app download, for anyone: the current Android version, its size and when it was released, and it puts a Download for Android button (and an Open Get the App button) under your answer. Use for 'how do I get the app', 'download the mobile app', 'install FlowDesk on my phone', 'what is the latest app version', 'how do I update the app'.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+    strict: true,
+    eager_input_streaming: true
+  },
+  {
     name: "computer_stock",
     description: "How many computers (laptops/desktops) IT has in stock right now, by type - counts only, for anyone. Use for 'are there laptops available', 'how many computers are in stock', 'if I request a computer will I get one soon'.",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
@@ -536,6 +549,7 @@ const TOOL_LABEL: Record<string, string> = {
   service_contracts: "Looking up service contracts",
   it_inventory: "Checking the IT inventory",
   computer_stock: "Checking computers in stock",
+  get_mobile_app: "Getting the mobile app",
   create_advance_draft: "Saving a draft advance",
   create_clearance_draft: "Starting a draft clearance"
 };
@@ -734,7 +748,8 @@ const REPORT_PATH: Record<string, string> = {
   audit_reconciliation: "/treasury-reports/audit-reconciliation"
 };
 
-type DraftNote = { kind: "advance" | "clearance"; id: string; label: string };
+// Buttons under the answer: open a saved draft, or (app_download) download the phone app.
+type DraftNote = { kind: "advance" | "clearance" | "app_download"; id: string; label: string };
 
 // ── Every other process ──────────────────────────────────────────────────
 const PROCESSES = ["custom", "brs", "overtime", "standby", "maintenance", "signatures", "it_provisioning", "compensation_claims", "accommodation", "vendor_contracts", "employee_contracts"] as const;
@@ -1617,6 +1632,22 @@ export async function runTool(name: string, rawInput: unknown, token: string, dr
         in_stock: r.data?.in_stock ?? 0,
         by_type: r.data?.by_type ?? {},
         note: "Computers IT has recorded as in stock in FlowDesk. None in stock: a Computer Request can still be submitted - IT will source a device, so it may take longer."
+      });
+    }
+    case "get_mobile_app": {
+      if (!NoInput.safeParse(rawInput ?? {}).success) return fail("This tool takes no input.");
+      const r = await api(token, "GET", "/mobile-app/latest?platform=ANDROID");
+      if (r.status !== 200) return { content: JSON.stringify(apiError(r)), isError: true };
+      const b = r.data?.build;
+      if (!b) return ok({ available: false, note: "No app has been uploaded to FlowDesk yet - say so and suggest asking the system administrator." });
+      if (!drafts.some((d) => d.kind === "app_download")) drafts.push({ kind: "app_download", id: "android", label: `FlowDesk ${b.version} for Android` });
+      return ok({
+        available: true,
+        platform: "Android only (no iPhone version)",
+        version: b.version,
+        size_mb: Math.round((Number(b.sizeBytes) || 0) / (1024 * 1024)),
+        updated: typeof b.uploadedAt === "string" ? b.uploadedAt.slice(0, 10) : null,
+        note: "A Download for Android button and an Open Get the App button are now under your answer - mention them, and give the install steps from the guide. The download works when they press it on their Android phone; on a computer it saves the .apk file."
       });
     }
     case "it_inventory": {

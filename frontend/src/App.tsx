@@ -3240,6 +3240,7 @@ export default function App() {
   // "Open draft" in the assistant: straight into that draft's form, same as
   // Edit on My Advances / Continue on a clearance.
   async function openAssistantDraft(kind: string, id: string) {
+    if (kind === "get_the_app") return setPage("GET_THE_APP");
     await reloadMyRequests();
     if (kind === "clearance") return editClearance(id);
     try {

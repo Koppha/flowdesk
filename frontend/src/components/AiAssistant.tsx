@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AlarmClock, ArrowUp, CircleHelp, ThumbsDown, ThumbsUp, FileText, History, Inbox, Loader2, MapPin, Smartphone, Sparkles, SquarePen, Trash2, X, Wallet, Users, Wifi, Clock3 } from "lucide-react";
-import { API, getToken, getUserFromToken } from "../api";
+import { API, api, getToken, getUserFromToken } from "../api";
 import AssistantChart, { type AssistantChartData } from "./AssistantChart";
 
 // The FlowDesk AI Assistant: a chat panel opened from the side menu. Answers
@@ -193,6 +193,23 @@ export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft, 
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  // The "Download FlowDesk ... for Android" button (get_mobile_app): same as
+  // Get the App - a short-lived token in the URL so the browser streams the APK.
+  const [appDownloading, setAppDownloading] = useState(false);
+  async function downloadApp() {
+    setAppDownloading(true);
+    try {
+      const { token } = await api.mobileAppDownloadToken();
+      const a = document.createElement("a");
+      a.href = `${API}/mobile-app/download?platform=ANDROID&token=${encodeURIComponent(token)}`;
+      a.download = "flowdesk.apk";
+      a.click();
+    } catch (e: any) {
+      alert("Couldn't start the download: " + (e?.message || e));
+    } finally {
+      setAppDownloading(false);
+    }
+  }
   const [width, setWidth] = useState(savedWidth);
   const widthRef = useRef(width);
   widthRef.current = width;
@@ -329,7 +346,7 @@ export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft, 
           else if (ev.type === "chart") patchLast((m) => ({ ...m, charts: [...(m.charts || []), ev.chart] }));
           else if (ev.type === "draft") {
             patchLast((m) => ({ ...m, drafts: [...(m.drafts || []), { kind: ev.kind, id: ev.id, label: ev.label }] }));
-            onDraftSaved();
+            if (ev.kind !== "app_download") onDraftSaved();
           }
           else if (ev.type === "error") patchLast((m) => ({ ...m, text: (m.text ? m.text + "\n\n" : "") + ev.message, error: true }));
           else if (ev.type === "turn") patchLast((m) => ({ ...m, turnId: ev.id }));
@@ -492,7 +509,16 @@ export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft, 
               {m.text ? <Formatted text={m.text} /> : busy && i === messages.length - 1 && !(m.notes || []).length ? (
                 <div className="fda-note"><Loader2 size={13} className="spin" /> Thinking…</div>
               ) : null}
-              {(m.drafts || []).map((d) => (
+              {(m.drafts || []).map((d) => d.kind === "app_download" ? (
+                <div key={d.id} style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  <button type="button" className="fda-draft-btn" disabled={appDownloading} onClick={() => void downloadApp()}>
+                    <Smartphone size={13} aria-hidden /> {appDownloading ? "Preparing…" : `Download ${d.label}`}
+                  </button>
+                  <button type="button" className="fda-draft-btn" onClick={() => { setOpen(false); onOpenDraft("get_the_app", ""); }}>
+                    Open Get the App →
+                  </button>
+                </div>
+              ) : (
                 <button key={d.id} type="button" className="fda-draft-btn" onClick={() => { setOpen(false); onOpenDraft(d.kind, d.id); }}>
                   Open {d.label} →
                 </button>
