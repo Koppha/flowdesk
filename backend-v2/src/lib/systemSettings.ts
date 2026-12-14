@@ -30,6 +30,9 @@ export const SYSTEM_SETTING_KEYS = {
   maintenanceModuleEnabled: "maintenance_module_enabled",
   // Staff Chat (modules/chat). A new process: off until an admin switches it on.
   chatModuleEnabled: "chat_module_enabled",
+  // Which automatic group chats exist: comma list of DIVISION, DEPARTMENT,
+  // SECTION (UI names). Empty = none (the default).
+  chatAutoGroups: "chat_auto_groups",
   // Claims (a trip already taken with no advance, Advances > Claims). A new
   // process: off until an admin switches it on under Process.
   claimsModuleEnabled: "claims_module_enabled",

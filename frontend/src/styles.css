@@ -13215,3 +13215,27 @@ html[data-theme="dark"] .fda-chart {
 .gsearch-empty { padding: 12px 14px; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .gsearch-more { border-top: 1px solid var(--border); }
 .gsearch-card .gsearch-list { left: auto; right: 0; min-width: min(500px, 90vw); }
+
+/* Header Chat button (next to the bell): unread badge, highlighted while on
+   the Chat page, and a red pulse while an urgent (DING) message is unread. */
+.notification-button.chat-header-button span {
+  padding: 0 5px;
+  border-radius: 999px;
+}
+.notification-button.chat-header-button.is-active {
+  border-color: #1d4ed8;
+  color: #1d4ed8;
+}
+.notification-button.chat-header-button.has-urgent {
+  border-color: #dc2626;
+  color: #dc2626;
+  animation: chat-urgent-pulse 1.6s ease-out infinite;
+}
+@keyframes chat-urgent-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45); }
+  70% { box-shadow: 0 0 0 9px rgba(220, 38, 38, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notification-button.chat-header-button.has-urgent { animation: none; }
+}

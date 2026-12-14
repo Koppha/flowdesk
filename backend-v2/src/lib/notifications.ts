@@ -3551,6 +3551,31 @@ export async function notifyChatUnread(args: { email: string; name: string | nul
   }
 }
 
+// Staff Chat urgent message (a "DING"): sent at once to everyone else in the
+// chat, even if they muted it.
+export async function notifyChatUrgent(args: { email: string; name: string | null; fromName: string; where: string | null; body: string; chatUrl: string }) {
+  try {
+    const text = [
+      header("URGENT CHAT MESSAGE"),
+      ``,
+      `Hello ${args.name || ""},`,
+      ``,
+      `${args.fromName} sent you an urgent message in FlowDesk Chat${args.where ? ` (group "${args.where}")` : ""}:`,
+      ``,
+      args.body.length > 1000 ? `${args.body.slice(0, 999)}…` : args.body,
+      ``,
+      detailBlock([["Open Chat", args.chatUrl]]),
+      ``,
+      `You'll get reminder notifications on FlowDesk Mobile until you open the chat.`,
+      ``,
+      footer()
+    ].join("\n");
+    await sendMail({ to: [args.email], subject: `URGENT - FlowDesk Chat from ${args.fromName}`, text, emailOnly: true });
+  } catch (error) {
+    logger.warn("chat_urgent_email_failed", { email: args.email, error: serializeError(error) });
+  }
+}
+
 export async function notifySignatureRejected(args: {
   documentId: string;
   documentTitle: string;

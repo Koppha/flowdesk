@@ -633,6 +633,8 @@ export default function App() {
   const [maintenanceModuleEnabled, setMaintenanceModuleEnabled] = useState(initialModuleFlags.maintenance_enabled === true);
   const [chatModuleEnabled, setChatModuleEnabled] = useState(initialModuleFlags.chat_enabled === true);
   const [chatUnread, setChatUnread] = useState(0);
+  // Unread urgent (DING) chat messages - the header Chat button pulses red.
+  const [chatUrgent, setChatUrgent] = useState(0);
   // Process > Claims: off until an admin switches it on.
   const [claimsModuleEnabled, setClaimsModuleEnabled] = useState(initialModuleFlags.claims_enabled === true);
   // AI Assistant on/off (Process > Built-in Processes, same as Settings > AI Assistant).
@@ -1498,7 +1500,7 @@ export default function App() {
     let stopped = false;
     const tick = () => {
       if (document.visibilityState !== "visible") return;
-      api.chatUnread().then((r) => { if (!stopped) setChatUnread(r.total || 0); }).catch(() => undefined);
+      api.chatUnread().then((r) => { if (!stopped) { setChatUnread(r.total || 0); setChatUrgent(r.urgent || 0); } }).catch(() => undefined);
     };
     tick();
     const t = setInterval(tick, 20_000);
@@ -5144,6 +5146,18 @@ export default function App() {
           >
             {theme === "light" ? <Sun size={19} aria-hidden /> : <Moon size={19} aria-hidden />}
           </button>
+          {chatModuleEnabled && (
+            <button
+              className={`notification-button has-icon chat-header-button${page === "CHAT" ? " is-active" : ""}${chatUrgent > 0 && page !== "CHAT" ? " has-urgent" : ""}`}
+              type="button"
+              aria-label={chatUnread > 0 ? `Chat, ${chatUnread} unread` : "Chat"}
+              title={chatUrgent > 0 && page !== "CHAT" ? `Chat - ${chatUrgent} urgent unread` : chatUnread > 0 ? `Chat - ${chatUnread} unread` : "Chat"}
+              onClick={() => setPage("CHAT")}
+            >
+              <MessageCircle size={18} aria-hidden />
+              {chatUnread > 0 && <span>{chatUnread > 99 ? "99+" : chatUnread}</span>}
+            </button>
+          )}
           <button className="notification-button has-icon" type="button" aria-label="Notifications">
             <Bell size={18} aria-hidden />
             <span>{Math.max(inboxCount, 0)}</span>

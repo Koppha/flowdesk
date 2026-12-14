@@ -2,16 +2,27 @@
 // Polls for new messages (every 3 s in the open chat, 5 s for the list) while
 // the tab is visible. Admins also get "Chat records": a logged, reasoned
 // transcript export of one conversation - they never browse messages here.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, BellOff, Bell, Download, FileText, LogOut, MessageSquarePlus, Paperclip, Pencil, Search, Send, Trash2, UserPlus, Users, X, ShieldCheck } from "lucide-react";
+// DingTalk-style additions (2026-12-14): read receipts ("2 unread" / who has
+// read), urgent messages (push + email now, reminders until read), replies,
+// @mentions, recall within 24 h, reactions, pinned chats, an org directory
+// with online dots, and automatic Division/Department/Section groups.
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, BellOff, Bell, BellRing, Building2, ChevronDown, ChevronRight, Download, FileText, LogOut, MessageSquarePlus, Paperclip, Pencil, Pin, PinOff, Reply, Search, Send, Settings, Smile, Undo2, UserPlus, Users, X, ShieldCheck } from "lucide-react";
 import Swal from "sweetalert2";
-import { api, type ChatConversation, type ChatMessage, type ChatFile } from "./api";
+import { api, type ChatConversation, type ChatMessage, type ChatFile, type ChatRead, type ChatDirectoryPerson } from "./api";
 
 type Me = { userId: string; role: string; fullName: string };
 type Person = { id: string; full_name: string | null; email: string | null; title?: string | null; department?: string | null };
 
 const MAX_FILES = 5;
 const MAX_FILE_MB = 25;
+const RECALL_HOURS = 24;
+const REACTIONS = ["👍", "❤️", "😂", "✅", "🙏", "👀"];
+const EVERYONE = "Everyone";
+
+function escapeRegExp(s: string) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function initials(name: string | null | undefined) {
   const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
@@ -23,8 +34,9 @@ function convName(c: ChatConversation, me: string) {
   return other?.full_name || other?.email || "Chat";
 }
 function convSub(c: ChatConversation, me: string) {
-  if (c.kind === "GROUP") return `${c.members.length} people`;
-  return c.members.find((m) => m.id !== me)?.title || "";
+  if (c.kind === "GROUP") return `${c.members.length} people${c.is_org ? " · automatic group" : ""}`;
+  const other = c.members.find((m) => m.id !== me);
+  return [other?.online ? "Online" : "", other?.title || ""].filter(Boolean).join(" · ");
 }
 function shortTime(iso: string) {
   const d = new Date(iso);
@@ -48,16 +60,72 @@ function fileSize(n: number) {
 function preview(c: ChatConversation, me: string) {
   const m = c.last_message;
   if (!m) return "No messages yet";
-  if (m.deleted) return "Message deleted";
+  if (m.deleted) return m.sender_id === me ? "You recalled a message" : `${m.sender_name?.split(" ")[0] || "Someone"} recalled a message`;
   const who = m.kind === "SYSTEM" ? "" : m.sender_id === me ? "You: " : c.kind === "GROUP" && m.sender_name ? `${m.sender_name.split(" ")[0]}: ` : "";
   return `${who}${m.body || (m.files ? `📎 ${m.files} file${m.files === 1 ? "" : "s"}` : "")}`;
 }
 
-function Avatar({ name, group, size = 38 }: { name: string | null; group?: boolean; size?: number }) {
+function Avatar({ name, group, org, online, size = 38 }: { name: string | null; group?: boolean; org?: boolean; online?: boolean; size?: number }) {
   return (
-    <div style={{ width: size, height: size, borderRadius: "50%", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: group ? "#ecfdf5" : "#eff6ff", color: group ? "#047857" : "#1d4ed8", fontWeight: 700, fontSize: size * 0.36 }}>
-      {group ? <Users size={size * 0.45} /> : initials(name)}
+    <div style={{ position: "relative", width: size, height: size, borderRadius: "50%", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: org ? "#fef3c7" : group ? "#ecfdf5" : "#eff6ff", color: org ? "#b45309" : group ? "#047857" : "#1d4ed8", fontWeight: 700, fontSize: size * 0.36 }}>
+      {org ? <Building2 size={size * 0.45} /> : group ? <Users size={size * 0.45} /> : initials(name)}
+      {online && <span title="Online" style={{ position: "absolute", right: 0, bottom: 0, width: Math.max(8, size * 0.26), height: Math.max(8, size * 0.26), borderRadius: "50%", background: "#22c55e", border: "2px solid var(--surface)" }} />}
     </div>
+  );
+}
+
+function Tag({ color, children }: { color: string; children: ReactNode }) {
+  return <span style={{ fontSize: 10.5, fontWeight: 700, color, border: `1px solid ${color}`, borderRadius: 6, padding: "0 5px", flexShrink: 0 }}>{children}</span>;
+}
+
+function Modal({ title, onClose, children, width = 420 }: { title: string; onClose: () => void; children: ReactNode; width?: number }) {
+  return (
+    <div role="dialog" aria-modal="true" style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,.45)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }} onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "var(--surface)", color: "var(--text)", borderRadius: 12, width: "100%", maxWidth: width, maxHeight: "85vh", display: "flex", flexDirection: "column", boxShadow: "0 20px 50px rgba(0,0,0,.25)" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px", borderBottom: "1px solid var(--border)" }}>
+          <div style={{ fontWeight: 700, fontSize: 15 }}>{title}</div>
+          <button type="button" onClick={onClose} aria-label="Close" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--muted)" }}><X size={18} /></button>
+        </div>
+        <div style={{ padding: 14, overflowY: "auto" }}>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+// Who in the chat has / hasn't read one of my messages.
+type Receipt = { readers: string[]; unread: string[] };
+function receiptFor(m: ChatMessage, conv: ChatConversation, reads: ChatRead[], me: string): Receipt {
+  const byId = new Map(conv.members.map((x) => [x.id, x.full_name || x.email || "Someone"]));
+  const readers: string[] = [];
+  const unread: string[] = [];
+  for (const r of reads) {
+    if (r.user_id === me) continue;
+    if (r.joined_at && r.joined_at > m.created_at) continue;
+    const name = byId.get(r.user_id) || "Someone";
+    if (r.last_read_at >= m.created_at) readers.push(name); else unread.push(name);
+  }
+  return { readers: readers.sort(), unread: unread.sort() };
+}
+
+// Message text with @mentions highlighted (mine more strongly).
+function MessageText({ body, names, myName, mine }: { body: string; names: string[]; myName: string; mine: boolean }) {
+  const parts = useMemo(() => {
+    const list = [...new Set([EVERYONE, ...names.filter(Boolean)])].sort((a, b) => b.length - a.length);
+    if (!body.includes("@")) return [body];
+    const re = new RegExp(`(@(?:${list.map(escapeRegExp).join("|")}))`, "g");
+    return body.split(re);
+  }, [body, names]);
+  return (
+    <>
+      {parts.map((p, i) => {
+        if (i % 2 === 0 || !p.startsWith("@")) return <span key={i}>{p}</span>;
+        const isMe = p === `@${myName}` || p === `@${EVERYONE}`;
+        return (
+          <span key={i} style={{ fontWeight: 700, borderRadius: 4, padding: "0 2px",
+            background: isMe && !mine ? "#fde68a" : "transparent", color: mine ? "#fff" : isMe ? "#92400e" : "#1d4ed8" }}>{p}</span>
+        );
+      })}
+    </>
   );
 }
 
@@ -244,12 +312,158 @@ function ChatRecords() {
   );
 }
 
+// Everyone, by Company > Division > Department > Section (the Edit User
+// names), with online dots. Tap a person to chat.
+function Directory({ me, onOpen }: { me: string; onOpen: (userId: string) => Promise<void> }) {
+  const [people, setPeople] = useState<ChatDirectoryPerson[] | null>(null);
+  const [q, setQ] = useState("");
+  const [onlineOnly, setOnlineOnly] = useState(false);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => {
+    const load = () => api.chatDirectory().then(setPeople).catch(() => setPeople((p) => p ?? []));
+    void load();
+    const t = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 60_000);
+    return () => clearInterval(t);
+  }, []);
+  const filtered = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    return (people || []).filter((p) => p.id !== me && (!onlineOnly || p.online))
+      .filter((p) => !t || [p.full_name, p.email, p.title, p.company, p.division, p.department, p.section].some((v) => String(v || "").toLowerCase().includes(t)));
+  }, [people, q, onlineOnly, me]);
+  // company > division > department > section > people
+  const tree = useMemo(() => {
+    const root = new Map<string, Map<string, Map<string, Map<string, ChatDirectoryPerson[]>>>>();
+    for (const p of filtered) {
+      const c = p.company || "No company"; const d = p.division || "No division"; const dp = p.department || ""; const sc = p.section || "";
+      if (!root.has(c)) root.set(c, new Map());
+      const cm = root.get(c)!; if (!cm.has(d)) cm.set(d, new Map());
+      const dm = cm.get(d)!; if (!dm.has(dp)) dm.set(dp, new Map());
+      const sm = dm.get(dp)!; if (!sm.has(sc)) sm.set(sc, []);
+      sm.get(sc)!.push(p);
+    }
+    const sorted = <T,>(m: Map<string, T>) => [...m.entries()].sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)));
+    return { root, sorted };
+  }, [filtered]);
+  const searching = q.trim().length > 0 || onlineOnly;
+  const isOpen = (key: string) => searching || open.has(key);
+  const toggle = (key: string) => setOpen((prev) => { const n = new Set(prev); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+  const count = (list: ChatDirectoryPerson[]) => `${list.length}${list.some((p) => p.online) ? ` · ${list.filter((p) => p.online).length} online` : ""}`;
+  const flat = (m: Map<string, any>): ChatDirectoryPerson[] => [...m.values()].flatMap((v) => (Array.isArray(v) ? v : flat(v)));
+  const person = (p: ChatDirectoryPerson, indent: number) => (
+    <button key={p.id} type="button" disabled={busy === p.id} onClick={async () => { setBusy(p.id); try { await onOpen(p.id); } finally { setBusy(null); } }}
+      style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", padding: `7px 12px 7px ${indent}px`, border: "none", borderBottom: "1px solid var(--border)", background: "transparent", color: "var(--text)", cursor: "pointer" }}>
+      <Avatar name={p.full_name || p.email} online={p.online} size={30} />
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.full_name || p.email}</div>
+        <div style={{ fontSize: 11.5, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {searching ? [p.title, p.section || p.department || p.division].filter(Boolean).join(" · ") : p.title || p.email}
+        </div>
+      </div>
+      <MessageSquarePlus size={14} color="var(--muted)" />
+    </button>
+  );
+  const branch = (key: string, label: string, sub: string, indent: number, bold: boolean, children: () => ReactNode) => (
+    <div key={key}>
+      <button type="button" onClick={() => toggle(key)}
+        style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", textAlign: "left", padding: `8px 12px 8px ${indent}px`, border: "none", borderBottom: "1px solid var(--border)", background: bold ? "var(--surface-soft)" : "transparent", color: "var(--text)", cursor: "pointer" }}>
+        {isOpen(key) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <span style={{ fontSize: 13, fontWeight: bold ? 700 : 600, flex: 1 }}>{label}</span>
+        <span style={{ fontSize: 11.5, color: "var(--muted)" }}>{sub}</span>
+      </button>
+      {isOpen(key) && children()}
+    </div>
+  );
+  return (
+    <div style={{ border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden", background: "var(--surface)", display: "flex", flexDirection: "column", height: "calc(100vh - 190px)", minHeight: 420 }}>
+      <div style={{ padding: 12, borderBottom: "1px solid var(--border)", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ position: "relative", flex: 1, minWidth: 220 }}>
+          <Search size={14} style={{ position: "absolute", left: 10, top: 11, color: "var(--muted)" }} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search people, job titles, divisions, departments, sections"
+            style={{ width: "100%", boxSizing: "border-box", padding: "9px 11px 9px 30px", border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface)", color: "var(--text)", fontSize: 13 }} />
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+          <input type="checkbox" checked={onlineOnly} onChange={(e) => setOnlineOnly(e.target.checked)} /> Online now
+        </label>
+      </div>
+      <div style={{ overflowY: "auto", flex: 1 }}>
+        {people === null ? <div style={{ padding: 16, fontSize: 13, color: "var(--muted)" }}>Loading…</div>
+          : !filtered.length ? <div style={{ padding: 16, fontSize: 13, color: "var(--muted)" }}>Nobody matches.</div>
+          : tree.sorted(tree.root).map(([company, divisions]) =>
+            branch(`c:${company}`, company, count(flat(divisions)), 12, true, () =>
+              tree.sorted(divisions).map(([division, departments]) =>
+                branch(`d:${company}:${division}`, division, count(flat(departments)), 26, false, () =>
+                  tree.sorted(departments).map(([department, sections]) => {
+                    const deptBody = () => tree.sorted(sections).map(([section, list]) =>
+                      section
+                        ? branch(`s:${company}:${division}:${department}:${section}`, section, count(list), department ? 54 : 40, false, () => list.map((p) => person(p, department ? 68 : 54)))
+                        : list.map((p) => person(p, department ? 54 : 40)));
+                    return department
+                      ? branch(`p:${company}:${division}:${department}`, department, count(flat(sections)), 40, false, deptBody)
+                      : <div key={`p:${company}:${division}:-`}>{deptBody()}</div>;
+                  })))))}
+      </div>
+    </div>
+  );
+}
+
+// Admin: which automatic group chats exist.
+function ChatSettings() {
+  const [levels, setLevels] = useState<string[] | null>(null);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [saving, setSaving] = useState(false);
+  const load = useCallback(() => api.chatAdminSettings().then((r) => { setLevels(r.autoGroups); setCounts(r.groupCounts || {}); }).catch(() => setLevels([])), []);
+  useEffect(() => { void load(); }, [load]);
+  const options: { key: string; label: string; help: string }[] = [
+    { key: "DIVISION", label: "Division groups", help: "One group per Division (e.g. Finance, Technical) in each company." },
+    { key: "DEPARTMENT", label: "Department groups", help: "One group per Department (e.g. Treasury & Financial Accounting)." },
+    { key: "SECTION", label: "Section groups", help: "One group per Section (e.g. Applications, Fleet & Logistics)." }
+  ];
+  async function save() {
+    if (!levels) return;
+    setSaving(true);
+    try {
+      const r = await api.chatAdminSaveSettings(levels);
+      await load();
+      void Swal.fire({ icon: "success", title: "Saved", text: r.result ? `${r.result.groups} automatic group${r.result.groups === 1 ? "" : "s"} now in place.` : "Saved. The groups update within a few minutes." });
+    } catch (e: any) {
+      void Swal.fire({ icon: "error", title: "Couldn't save", text: e?.message || "" });
+    } finally { setSaving(false); }
+  }
+  return (
+    <div className="ep-panel">
+      <div className="ep-panel-head">
+        <div className="ep-panel-title">Automatic group chats</div>
+        <div className="ep-panel-sub">Like DingTalk's department groups: every unit with at least two active people gets its own group chat. People are added and removed automatically when they join or leave the unit (checked every 10 minutes), and nobody can leave these groups by hand - they can mute them. Switching a level off turns its groups into ordinary groups and keeps their messages.</div>
+      </div>
+      <div className="ep-panel-body">
+        {levels === null ? <div style={{ fontSize: 13, color: "var(--muted)" }}>Loading…</div> : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 560 }}>
+            {options.map((o) => (
+              <label key={o.key} style={{ display: "flex", gap: 10, alignItems: "flex-start", cursor: "pointer" }}>
+                <input type="checkbox" style={{ marginTop: 3 }} checked={levels.includes(o.key)}
+                  onChange={(e) => setLevels(e.target.checked ? [...levels, o.key] : levels.filter((l) => l !== o.key))} />
+                <span>
+                  <span style={{ fontWeight: 600, fontSize: 13.5 }}>{o.label}</span>
+                  {counts[o.key] ? <span style={{ fontSize: 12, color: "var(--muted)" }}> · {counts[o.key]} now</span> : null}
+                  <span style={{ display: "block", fontSize: 12.5, color: "var(--muted)" }}>{o.help}</span>
+                </span>
+              </label>
+            ))}
+            <div><button type="button" className="button button-primary" disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</button></div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: (n: number) => void }) {
-  const [tab, setTab] = useState<"CHATS" | "RECORDS">("CHATS");
+  const [tab, setTab] = useState<"CHATS" | "DIRECTORY" | "RECORDS" | "SETTINGS">("CHATS");
   const [convs, setConvs] = useState<ChatConversation[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [reads, setReads] = useState<{ user_id: string; last_read_at: string }[]>([]);
+  const [reads, setReads] = useState<ChatRead[]>([]);
   const [hasOlder, setHasOlder] = useState(false);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [draft, setDraft] = useState("");
@@ -259,11 +473,21 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
   const [picker, setPicker] = useState<null | "DIRECT" | "GROUP" | "ADD">(null);
   const [showPeople, setShowPeople] = useState(false);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 760);
+  const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [urgent, setUrgent] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [readersFor, setReadersFor] = useState<ChatMessage | null>(null);
+  const [reactFor, setReactFor] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const draftRef = useRef<HTMLTextAreaElement>(null);
   const activeRef = useRef<string | null>(null);
   activeRef.current = activeId;
   const lastAtRef = useRef<string | null>(null);
+  // The server's clock at the last poll: asks for messages changed since then
+  // (recalls, reactions) - never this computer's clock.
+  const serverNowRef = useRef<string | null>(null);
   const stickToBottom = useRef(true);
 
   useEffect(() => {
@@ -276,7 +500,7 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
     try {
       const rows = await api.chatConversations();
       setConvs(rows);
-      onUnreadChange?.(rows.filter((c) => !c.muted).reduce((s, c) => s + (c.unread || 0), 0));
+      onUnreadChange?.(rows.filter((c) => !c.muted || c.mentioned || c.urgent_unread).reduce((s, c) => s + (c.unread || 0), 0));
     } catch { setConvs((prev) => prev ?? []); }
   }, [onUnreadChange]);
 
@@ -287,20 +511,29 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
   }, [loadConvs]);
 
   const active = useMemo(() => convs?.find((c) => c.id === activeId) ?? null, [convs, activeId]);
+  const memberNames = useMemo(() => (active?.members || []).map((m) => m.full_name || "").filter(Boolean), [active]);
 
   const scrollToBottom = () => requestAnimationFrame(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; });
+
+  const mergeChanged = (changed: ChatMessage[] | undefined) => {
+    if (!changed?.length) return;
+    const byId = new Map(changed.map((m) => [m.id, m]));
+    setMessages((prev) => prev.map((m) => byId.get(m.id) ?? m));
+  };
 
   // Open a conversation: last 50 messages, then poll for newer ones.
   useEffect(() => {
     if (!activeId) return;
     let cancelled = false;
-    setMessages([]); setReads([]); setHasOlder(false); setLoadingMsgs(true); lastAtRef.current = null; stickToBottom.current = true;
+    setMessages([]); setReads([]); setHasOlder(false); setLoadingMsgs(true); lastAtRef.current = null; serverNowRef.current = null; stickToBottom.current = true;
+    setReplyTo(null); setUrgent(false); setMentionQuery(null); setReactFor(null);
     (async () => {
       try {
         const r = await api.chatMessages(activeId, { limit: 50 });
         if (cancelled) return;
         setMessages(r.messages); setReads(r.reads); setHasOlder(r.messages.length === 50);
         lastAtRef.current = r.messages.length ? r.messages[r.messages.length - 1].created_at : new Date(0).toISOString();
+        serverNowRef.current = r.serverNow || null;
         scrollToBottom();
         void api.chatMarkRead(activeId).then(loadConvs);
       } catch (e: any) {
@@ -310,9 +543,11 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
     const t = setInterval(async () => {
       if (document.visibilityState !== "visible" || activeRef.current !== activeId || !lastAtRef.current) return;
       try {
-        const r = await api.chatMessages(activeId, { after: lastAtRef.current, limit: 100 });
+        const r = await api.chatMessages(activeId, { after: lastAtRef.current, limit: 100, changedSince: serverNowRef.current || undefined });
         if (activeRef.current !== activeId) return;
         setReads(r.reads);
+        if (r.serverNow) serverNowRef.current = r.serverNow;
+        mergeChanged(r.changed);
         if (r.messages.length) {
           setMessages((prev) => { const ids = new Set(prev.map((m) => m.id)); return [...prev, ...r.messages.filter((m) => !ids.has(m.id))]; });
           lastAtRef.current = r.messages[r.messages.length - 1].created_at;
@@ -343,25 +578,78 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
     setFiles(next);
   }
 
+  // @mentions: the people whose "@Full Name" is in the text when it's sent.
+  const mentionCandidates = useMemo(() => {
+    if (!active || active.kind !== "GROUP" || mentionQuery === null) return [];
+    const t = mentionQuery.toLowerCase();
+    const people = active.members.filter((m) => m.id !== me.userId && m.full_name)
+      .filter((m) => !t || String(m.full_name).toLowerCase().split(/\s+/).some((w) => w.startsWith(t)) || String(m.full_name).toLowerCase().startsWith(t))
+      .slice(0, 8).map((m) => ({ id: m.id, name: m.full_name as string }));
+    return (!t || EVERYONE.toLowerCase().startsWith(t) ? [{ id: "*", name: EVERYONE }] : []).concat(people);
+  }, [active, mentionQuery, me.userId]);
+
+  function onDraftChange(value: string, caret: number | null) {
+    setDraft(value);
+    const before = value.slice(0, caret ?? value.length);
+    const m = /(?:^|\s)@([^\s@]{0,30})$/.exec(before);
+    setMentionQuery(m && active?.kind === "GROUP" ? m[1] : null);
+    setMentionIndex(0);
+  }
+
+  function pickMention(name: string) {
+    const el = draftRef.current;
+    const caret = el?.selectionStart ?? draft.length;
+    const before = draft.slice(0, caret).replace(/@([^\s@]{0,30})$/, `@${name} `);
+    const next = before + draft.slice(caret);
+    setDraft(next); setMentionQuery(null);
+    requestAnimationFrame(() => { if (el) { el.focus(); el.selectionStart = el.selectionEnd = before.length; } });
+  }
+
   async function send() {
-    if (!activeId || sending || (!draft.trim() && !files.length)) return;
+    if (!activeId || !active || sending || (!draft.trim() && !files.length)) return;
+    if (urgent && !draft.trim()) { void Swal.fire({ icon: "warning", title: "An urgent message needs some text" }); return; }
+    const text = draft.trim();
+    const mentions = active.kind === "GROUP"
+      ? active.members.filter((m) => m.id !== me.userId && m.full_name && text.includes(`@${m.full_name}`)).map((m) => m.id)
+      : [];
+    const mentionAll = active.kind === "GROUP" && text.includes(`@${EVERYONE}`);
+    if (urgent) {
+      const others = active.members.filter((m) => m.id !== me.userId).length;
+      const ok = await Swal.fire({ icon: "warning", title: "Send as urgent?",
+        text: `${others === 1 ? "They get" : `All ${others} people get`} a push and an email now - even if they muted this chat - and reminders every 15 minutes (up to 3) until they read it.`,
+        showCancelButton: true, confirmButtonText: "Send urgent", confirmButtonColor: "#dc2626" });
+      if (!ok.isConfirmed) return;
+    }
     setSending(true);
     try {
-      const msg = await api.chatSend(activeId, draft.trim(), files);
+      const msg = await api.chatSend(activeId, text, files, { urgent, replyToId: replyTo?.id, mentions, mentionAll });
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       lastAtRef.current = msg.created_at;
-      setDraft(""); setFiles([]); stickToBottom.current = true; scrollToBottom();
+      setDraft(""); setFiles([]); setReplyTo(null); setUrgent(false); setMentionQuery(null); stickToBottom.current = true; scrollToBottom();
       void loadConvs();
     } catch (e: any) {
       void Swal.fire({ icon: "error", title: "Not sent", text: e?.message || "" });
     } finally { setSending(false); }
   }
 
-  async function deleteMessage(m: ChatMessage) {
-    const ok = await Swal.fire({ icon: "warning", title: "Delete this message?", text: "It disappears for everyone in this chat.", showCancelButton: true, confirmButtonText: "Delete", confirmButtonColor: "#dc2626" });
+  async function recallMessage(m: ChatMessage) {
+    const ok = await Swal.fire({ icon: "warning", title: "Recall this message?", text: "It disappears for everyone in this chat, who will see that you recalled a message.", showCancelButton: true, confirmButtonText: "Recall", confirmButtonColor: "#dc2626" });
     if (!ok.isConfirmed) return;
-    try { await api.chatDeleteMessage(m.id); setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, deleted: true, body: "", files: [] } : x))); void loadConvs(); }
-    catch (e: any) { void Swal.fire({ icon: "error", title: "Couldn't delete", text: e?.message || "" }); }
+    try { await api.chatDeleteMessage(m.id); setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, deleted: true, body: "", files: [], reactions: [] } : x))); void loadConvs(); }
+    catch (e: any) { void Swal.fire({ icon: "error", title: "Couldn't recall", text: e?.message || "" }); }
+  }
+
+  async function react(m: ChatMessage, emoji: string) {
+    setReactFor(null);
+    try { const updated = await api.chatReact(m.id, emoji); setMessages((prev) => prev.map((x) => (x.id === m.id ? updated : x))); }
+    catch (e: any) { void Swal.fire({ icon: "error", title: "Couldn't react", text: e?.message || "" }); }
+  }
+
+  function jumpTo(id: string) {
+    const el = document.getElementById(`chat-msg-${id}`);
+    if (!el) { void Swal.fire({ icon: "info", title: "That message is further back", text: "Use \"Load earlier messages\" to find it." }); return; }
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.animate([{ background: "rgba(250,204,21,.45)" }, { background: "transparent" }], { duration: 1600 });
   }
 
   async function rename() {
@@ -393,17 +681,24 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
     try { await api.chatMute(active.id, !active.muted); void loadConvs(); } catch { /* ignore */ }
   }
 
+  async function togglePin(c: ChatConversation) {
+    try { await api.chatPin(c.id, !c.pinned_at); void loadConvs(); } catch { /* ignore */ }
+  }
+
+  async function openDirect(userId: string) {
+    const c = await api.chatOpenDirect(userId);
+    await loadConvs(); setTab("CHATS"); setActiveId(c.id);
+  }
+
   const shownConvs = useMemo(() => {
     const t = filter.trim().toLowerCase();
     return (convs || []).filter((c) => !t || convName(c, me.userId).toLowerCase().includes(t) || c.members.some((m) => String(m.full_name || "").toLowerCase().includes(t)));
   }, [convs, filter, me.userId]);
 
-  // Seen by the other person (1-to-1): their last read time covers my last message.
-  const otherReadAt = active?.kind === "DIRECT" ? reads[0]?.last_read_at : undefined;
-  const myLast = [...messages].reverse().find((m) => m.sender_id === me.userId && m.kind === "TEXT");
-
   const showList = !narrow || !activeId;
   const showThread = !narrow || !!activeId;
+  const iconBtn = { padding: "5px 8px" } as const;
+  const metaBtn = { border: "none", background: "transparent", cursor: "pointer", color: "inherit", padding: 0, display: "flex" } as const;
 
   const list = (
     <div style={{ width: narrow ? "100%" : 320, flexShrink: 0, borderRight: narrow ? "none" : "1px solid var(--border)", display: "flex", flexDirection: "column", minHeight: 0 }}>
@@ -418,27 +713,37 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
       </div>
       <div style={{ overflowY: "auto", flex: 1 }}>
         {convs === null ? <div style={{ padding: 16, fontSize: 13, color: "var(--muted)" }}>Loading…</div>
-          : !shownConvs.length ? <div style={{ padding: 16, fontSize: 13, color: "var(--muted)" }}>{convs.length ? "No chats match." : "No chats yet. Start one with New chat."}</div>
-          : shownConvs.map((c) => (
-            <button key={c.id} type="button" onClick={() => setActiveId(c.id)}
-              style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", padding: "10px 12px", border: "none", borderBottom: "1px solid var(--border)", cursor: "pointer",
-                background: c.id === activeId ? "var(--surface-soft)" : "transparent", color: "var(--text)" }}>
-              <Avatar name={convName(c, me.userId)} group={c.kind === "GROUP"} />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
-                  <span style={{ fontWeight: c.unread ? 700 : 600, fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{convName(c, me.userId)}</span>
-                  <span style={{ fontSize: 11, color: c.unread ? "#1d4ed8" : "var(--muted)", flexShrink: 0 }}>{c.last_message ? shortTime(c.last_message.created_at) : ""}</span>
+          : !shownConvs.length ? <div style={{ padding: 16, fontSize: 13, color: "var(--muted)" }}>{convs.length ? "No chats match." : "No chats yet. Start one with New chat, or find someone under Directory."}</div>
+          : shownConvs.map((c) => {
+            const other = c.kind === "DIRECT" ? c.members.find((m) => m.id !== me.userId) : undefined;
+            return (
+              <button key={c.id} type="button" onClick={() => setActiveId(c.id)}
+                style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", padding: "10px 12px", border: "none", borderBottom: "1px solid var(--border)", cursor: "pointer",
+                  background: c.id === activeId ? "var(--surface-soft)" : c.pinned_at ? "rgba(148,163,184,.08)" : "transparent", color: "var(--text)" }}>
+                <Avatar name={convName(c, me.userId)} group={c.kind === "GROUP"} org={c.is_org} online={other?.online} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "center" }}>
+                    <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+                      {c.pinned_at && <Pin size={11} color="var(--muted)" style={{ flexShrink: 0 }} />}
+                      <span style={{ fontWeight: c.unread ? 700 : 600, fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{convName(c, me.userId)}</span>
+                    </span>
+                    <span style={{ fontSize: 11, color: c.unread ? "#1d4ed8" : "var(--muted)", flexShrink: 0 }}>{c.last_message ? shortTime(c.last_message.created_at) : ""}</span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 6, marginTop: 2, alignItems: "center" }}>
+                    <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+                      {c.urgent_unread && <Tag color="#dc2626">Urgent</Tag>}
+                      {c.mentioned && <Tag color="#b45309">@you</Tag>}
+                      <span style={{ fontSize: 12.5, color: c.unread ? "var(--text)" : "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{preview(c, me.userId)}</span>
+                    </span>
+                    <span style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                      {c.muted && <BellOff size={12} color="var(--muted)" />}
+                      {c.unread > 0 && <span style={{ background: c.urgent_unread ? "#dc2626" : c.muted && !c.mentioned ? "#94a3b8" : "#1d4ed8", color: "#fff", borderRadius: 10, fontSize: 10.5, fontWeight: 700, padding: "1px 7px" }}>{c.unread > 99 ? "99+" : c.unread}</span>}
+                    </span>
+                  </div>
                 </div>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 6, marginTop: 2 }}>
-                  <span style={{ fontSize: 12.5, color: c.unread ? "var(--text)" : "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{preview(c, me.userId)}</span>
-                  <span style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                    {c.muted && <BellOff size={12} color="var(--muted)" />}
-                    {c.unread > 0 && <span style={{ background: c.muted ? "#94a3b8" : "#1d4ed8", color: "#fff", borderRadius: 10, fontSize: 10.5, fontWeight: 700, padding: "1px 7px" }}>{c.unread > 99 ? "99+" : c.unread}</span>}
-                  </span>
-                </div>
-              </div>
-            </button>
-          ))}
+              </button>
+            );
+          })}
       </div>
     </div>
   );
@@ -450,24 +755,27 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
     </div>
   ) : (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderBottom: "1px solid var(--border)" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--border)" }}>
         {narrow && <button type="button" onClick={() => setActiveId(null)} aria-label="Back" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--text)", display: "flex" }}><ArrowLeft size={18} /></button>}
-        <Avatar name={convName(active, me.userId)} group={active.kind === "GROUP"} size={34} />
+        <Avatar name={convName(active, me.userId)} group={active.kind === "GROUP"} org={active.is_org} online={active.kind === "DIRECT" ? active.members.find((m) => m.id !== me.userId)?.online : undefined} size={34} />
         <button type="button" onClick={() => setShowPeople(!showPeople)} style={{ flex: 1, minWidth: 0, textAlign: "left", border: "none", background: "transparent", cursor: "pointer", color: "var(--text)", padding: 0 }}>
           <div style={{ fontWeight: 700, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{convName(active, me.userId)}</div>
           <div style={{ fontSize: 12, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{convSub(active, me.userId)}{active.kind === "GROUP" ? " · see who" : ""}</div>
         </button>
-        <button type="button" title={active.muted ? "Turn alerts back on" : "Mute: no push, email or badge for this chat"} onClick={() => void toggleMute()} className="ep-btn-outline" style={{ padding: "5px 8px" }}>{active.muted ? <BellOff size={14} /> : <Bell size={14} />}</button>
-        {active.kind === "GROUP" && <button type="button" title="Add people" onClick={() => setPicker("ADD")} className="ep-btn-outline" style={{ padding: "5px 8px" }}><UserPlus size={14} /></button>}
-        {active.kind === "GROUP" && <button type="button" title="Rename group" onClick={() => void rename()} className="ep-btn-outline" style={{ padding: "5px 8px" }}><Pencil size={14} /></button>}
-        <button type="button" title={active.kind === "GROUP" ? "Leave group" : "Remove from my list"} onClick={() => void leave()} className="ep-btn-outline" style={{ padding: "5px 8px" }}><LogOut size={14} /></button>
+        <button type="button" title={active.pinned_at ? "Unpin" : "Pin to the top of your chats"} onClick={() => void togglePin(active)} className="ep-btn-outline" style={iconBtn}>{active.pinned_at ? <PinOff size={14} /> : <Pin size={14} />}</button>
+        <button type="button" title={active.muted ? "Turn alerts back on" : "Mute: no push, email or badge for this chat (except @mentions and urgent messages)"} onClick={() => void toggleMute()} className="ep-btn-outline" style={iconBtn}>{active.muted ? <BellOff size={14} /> : <Bell size={14} />}</button>
+        {active.kind === "GROUP" && !active.is_org && <button type="button" title="Add people" onClick={() => setPicker("ADD")} className="ep-btn-outline" style={iconBtn}><UserPlus size={14} /></button>}
+        {active.kind === "GROUP" && !active.is_org && <button type="button" title="Rename group" onClick={() => void rename()} className="ep-btn-outline" style={iconBtn}><Pencil size={14} /></button>}
+        {!active.is_org && <button type="button" title={active.kind === "GROUP" ? "Leave group" : "Remove from my list"} onClick={() => void leave()} className="ep-btn-outline" style={iconBtn}><LogOut size={14} /></button>}
       </div>
       {showPeople && (
-        <div style={{ padding: "8px 14px", borderBottom: "1px solid var(--border)", background: "var(--surface-soft)", display: "flex", flexWrap: "wrap", gap: 6 }}>
+        <div style={{ padding: "8px 14px", borderBottom: "1px solid var(--border)", background: "var(--surface-soft)", display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 160, overflowY: "auto" }}>
+          {active.is_org && <div style={{ width: "100%", fontSize: 12, color: "var(--muted)" }}>Automatic group: people are added and removed as they join or leave the unit.</div>}
           {active.members.map((m) => (
             <span key={m.id} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: "3px 10px" }}>
+              {m.online && <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#22c55e" }} />}
               {m.full_name || m.email}{m.id === me.userId ? " (you)" : ""}{m.role === "OWNER" && active.kind === "GROUP" ? " · owner" : ""}
-              {active.kind === "GROUP" && active.my_role === "OWNER" && m.id !== me.userId && (
+              {active.kind === "GROUP" && !active.is_org && active.my_role === "OWNER" && m.id !== me.userId && (
                 <button type="button" onClick={() => void removePerson(m.id, m.full_name || "this person")} aria-label="Remove" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--muted)", padding: 0, display: "flex" }}><X size={12} /></button>
               )}
             </span>
@@ -482,32 +790,89 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
         {messages.map((m) => {
           const day = dayLabel(m.created_at);
           const sep = day !== lastDay ? (lastDay = day, <div key={`d-${m.id}`} style={{ alignSelf: "center", fontSize: 11, color: "var(--muted)", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, padding: "2px 10px", margin: "8px 0" }}>{day}</div>) : null;
-          if (m.kind === "SYSTEM") return [sep, <div key={m.id} style={{ alignSelf: "center", fontSize: 11.5, color: "var(--muted)", margin: "4px 0" }}>{m.body}</div>];
+          if (m.kind === "SYSTEM") return [sep, <div key={m.id} style={{ alignSelf: "center", fontSize: 11.5, color: "var(--muted)", margin: "4px 0", textAlign: "center" }}>{m.body}</div>];
           const mine = m.sender_id === me.userId;
+          if (m.deleted) {
+            return [sep, <div key={m.id} id={`chat-msg-${m.id}`} style={{ alignSelf: "center", fontSize: 11.5, color: "var(--muted)", margin: "4px 0" }}>{mine ? "You" : m.sender_name || "Someone"} recalled a message</div>];
+          }
+          const receipt = mine ? receiptFor(m, active, reads, me.userId) : null;
+          const recipients = receipt ? receipt.readers.length + receipt.unread.length : 0;
+          const canRecall = mine && Date.now() - new Date(m.created_at).getTime() < RECALL_HOURS * 3600_000;
+          const mentionsMe = !mine && (m.mention_all || (m.mentions || []).includes(me.userId));
           return [sep, (
-            <div key={m.id} style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", marginTop: 2 }}>
+            <div key={m.id} id={`chat-msg-${m.id}`} style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", marginTop: 2, borderRadius: 8 }}>
               {!mine && active.kind === "GROUP" && <div style={{ fontSize: 11, color: "var(--muted)", margin: "4px 0 2px 4px" }}>{m.sender_name || "Former user"}</div>}
               <div className="chat-bubble" style={{ position: "relative", maxWidth: "min(75%, 560px)", padding: "8px 11px", borderRadius: 12, borderBottomRightRadius: mine ? 4 : 12, borderBottomLeftRadius: mine ? 12 : 4,
-                background: m.deleted ? "transparent" : mine ? "#1d4ed8" : "var(--surface)", color: m.deleted ? "var(--muted)" : mine ? "#fff" : "var(--text)",
-                border: m.deleted ? "1px dashed var(--border)" : mine ? "none" : "1px solid var(--border)", fontSize: 13.5, lineHeight: 1.4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-                {m.deleted ? <em>Message deleted</em> : <>
-                  {m.body}
-                  {m.files.map((f) => <Attachment key={f.id} f={f} mine={mine} />)}
-                </>}
-                <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 6, fontSize: 10.5, opacity: 0.75, marginTop: 3 }}>
-                  {new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                  {mine && !m.deleted && myLast?.id === m.id && otherReadAt && otherReadAt >= m.created_at && <span>· Seen</span>}
-                  {mine && !m.deleted && (
-                    <button type="button" onClick={() => void deleteMessage(m)} title="Delete for everyone" style={{ border: "none", background: "transparent", cursor: "pointer", color: "inherit", padding: 0, display: "flex" }}><Trash2 size={11} /></button>
+                background: mine ? (m.urgent ? "#b91c1c" : "#1d4ed8") : "var(--surface)", color: mine ? "#fff" : "var(--text)",
+                border: mine ? "none" : m.urgent ? "2px solid #dc2626" : mentionsMe ? "2px solid #f59e0b" : "1px solid var(--border)",
+                fontSize: 13.5, lineHeight: 1.4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                {m.urgent && <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 700, marginBottom: 3, color: mine ? "#fecaca" : "#dc2626" }}><BellRing size={12} /> URGENT</div>}
+                {m.reply_to && (
+                  <button type="button" onClick={() => jumpTo(m.reply_to!.id)}
+                    style={{ display: "block", width: "100%", textAlign: "left", border: "none", cursor: "pointer", marginBottom: 5, padding: "4px 8px", borderRadius: 6, fontSize: 12,
+                      borderLeft: `3px solid ${mine ? "rgba(255,255,255,.7)" : "#1d4ed8"}`, background: mine ? "rgba(255,255,255,.14)" : "var(--surface-soft)", color: "inherit" }}>
+                    <div style={{ fontWeight: 700, fontSize: 11.5 }}>{m.reply_to.sender_name || "Someone"}</div>
+                    <div style={{ opacity: 0.85, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {m.reply_to.deleted ? "Recalled message" : m.reply_to.body || (m.reply_to.files ? `📎 ${m.reply_to.files} file${m.reply_to.files === 1 ? "" : "s"}` : "")}
+                    </div>
+                  </button>
+                )}
+                <MessageText body={m.body} names={memberNames} myName={me.fullName} mine={mine} />
+                {m.files.map((f) => <Attachment key={f.id} f={f} mine={mine} />)}
+                <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, fontSize: 10.5, opacity: 0.8, marginTop: 3 }}>
+                  <button type="button" onClick={() => { setReplyTo(m); draftRef.current?.focus(); }} title="Reply" style={metaBtn}><Reply size={12} /></button>
+                  <button type="button" onClick={() => setReactFor(reactFor === m.id ? null : m.id)} title="React" style={metaBtn}><Smile size={12} /></button>
+                  {canRecall && <button type="button" onClick={() => void recallMessage(m)} title={`Recall (within ${RECALL_HOURS} hours)`} style={metaBtn}><Undo2 size={12} /></button>}
+                  <span>{new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                  {receipt && recipients > 0 && (
+                    <button type="button" onClick={() => setReadersFor(m)} title="See who has read it" style={{ ...metaBtn, fontWeight: 700, textDecoration: "underline dotted" }}>
+                      {active.kind === "DIRECT" ? (receipt.unread.length ? "Unread" : "Read") : receipt.unread.length ? `${receipt.unread.length} unread` : "All read"}
+                    </button>
                   )}
                 </div>
+                {reactFor === m.id && (
+                  <div style={{ position: "absolute", zIndex: 5, [mine ? "right" : "left"]: 0, bottom: "100%", marginBottom: 4, display: "flex", gap: 2, padding: 4, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 20, boxShadow: "0 6px 18px rgba(0,0,0,.15)" }}>
+                    {REACTIONS.map((e) => (
+                      <button key={e} type="button" onClick={() => void react(m, e)} style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 18, padding: "2px 4px" }}>{e}</button>
+                    ))}
+                  </div>
+                )}
               </div>
+              {(m.reactions || []).length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 3, justifyContent: mine ? "flex-end" : "flex-start" }}>
+                  {(m.reactions || []).map((r) => {
+                    const minePick = r.user_ids.includes(me.userId);
+                    return (
+                      <button key={r.emoji} type="button" onClick={() => void react(m, r.emoji)} title={r.names.join(", ")}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 3, fontSize: 12, padding: "1px 7px", borderRadius: 12, cursor: "pointer",
+                          border: `1px solid ${minePick ? "#1d4ed8" : "var(--border)"}`, background: minePick ? "#eff6ff" : "var(--surface)", color: "var(--text)" }}>
+                        <span>{r.emoji}</span><span>{r.user_ids.length}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )];
         })}
       </div>
-      <div style={{ borderTop: "1px solid var(--border)", padding: 10 }}
+      <div style={{ borderTop: "1px solid var(--border)", padding: 10, position: "relative" }}
         onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
+        {replyTo && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, padding: "6px 10px", borderLeft: "3px solid #1d4ed8", background: "var(--surface-soft)", borderRadius: 6, fontSize: 12 }}>
+            <Reply size={13} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 700 }}>Replying to {replyTo.sender_id === me.userId ? "yourself" : replyTo.sender_name || "Someone"}</div>
+              <div style={{ color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{replyTo.body || (replyTo.files.length ? `📎 ${replyTo.files.length} file(s)` : "")}</div>
+            </div>
+            <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancel reply" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--muted)", display: "flex" }}><X size={14} /></button>
+          </div>
+        )}
+        {urgent && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8, padding: "6px 10px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", borderRadius: 6, fontSize: 12 }}>
+            <BellRing size={13} /> Urgent: a push and an email go out now, even to people who muted this chat, then reminders every 15 minutes until they read it.
+          </div>
+        )}
         {files.length > 0 && (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
             {files.map((f, i) => (
@@ -518,21 +883,47 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
             ))}
           </div>
         )}
+        {mentionCandidates.length > 0 && (
+          <div style={{ position: "absolute", left: 60, bottom: "100%", marginBottom: -4, width: 280, maxHeight: 240, overflowY: "auto", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 8, boxShadow: "0 10px 30px rgba(0,0,0,.15)", zIndex: 6 }}>
+            {mentionCandidates.map((c, i) => (
+              <button key={c.id} type="button" onMouseDown={(e) => { e.preventDefault(); pickMention(c.name); }}
+                style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left", padding: "7px 10px", border: "none", background: i === mentionIndex ? "var(--surface-soft)" : "transparent", color: "var(--text)", cursor: "pointer", fontSize: 13 }}>
+                {c.id === "*" ? <Users size={14} /> : <Avatar name={c.name} size={22} />}
+                <span>{c.id === "*" ? "Everyone in this group" : c.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
           <input ref={fileRef} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
           <button type="button" className="ep-btn-outline" title={`Attach files (up to ${MAX_FILES}, ${MAX_FILE_MB} MB each)`} onClick={() => fileRef.current?.click()} style={{ padding: "8px 10px" }}><Paperclip size={16} /></button>
-          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={1} maxLength={4000}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
+          <button type="button" className="ep-btn-outline" title="Send as urgent (DING): push + email now, reminders until read" onClick={() => setUrgent(!urgent)}
+            style={{ padding: "8px 10px", ...(urgent ? { background: "#dc2626", color: "#fff", borderColor: "#dc2626" } : {}) }}><BellRing size={16} /></button>
+          <textarea ref={draftRef} value={draft} rows={1} maxLength={4000}
+            onChange={(e) => onDraftChange(e.target.value, e.target.selectionStart)}
+            onKeyDown={(e) => {
+              if (mentionCandidates.length) {
+                if (e.key === "ArrowDown") { e.preventDefault(); setMentionIndex((mentionIndex + 1) % mentionCandidates.length); return; }
+                if (e.key === "ArrowUp") { e.preventDefault(); setMentionIndex((mentionIndex - 1 + mentionCandidates.length) % mentionCandidates.length); return; }
+                if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickMention(mentionCandidates[mentionIndex].name); return; }
+                if (e.key === "Escape") { setMentionQuery(null); return; }
+              }
+              if (e.key === "Escape" && replyTo) { setReplyTo(null); return; }
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); }
+            }}
             onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
-            placeholder="Write a message. Enter sends, Shift+Enter for a new line"
-            style={{ flex: 1, resize: "none", minHeight: 38, maxHeight: 140, padding: "9px 11px", border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface)", color: "var(--text)", fontSize: 13.5, fontFamily: "inherit" }} />
-          <button type="button" className="button button-primary" onClick={() => void send()} disabled={sending || (!draft.trim() && !files.length)} style={{ padding: "8px 14px", display: "flex", alignItems: "center", gap: 6 }}>
-            <Send size={15} /> {sending ? "Sending…" : "Send"}
+            placeholder={active.kind === "GROUP" ? "Write a message. @ to mention someone. Enter sends, Shift+Enter for a new line" : "Write a message. Enter sends, Shift+Enter for a new line"}
+            style={{ flex: 1, resize: "none", minHeight: 38, maxHeight: 140, padding: "9px 11px", border: `1px solid ${urgent ? "#dc2626" : "var(--border)"}`, borderRadius: 8, background: "var(--surface)", color: "var(--text)", fontSize: 13.5, fontFamily: "inherit" }} />
+          <button type="button" className="button button-primary" onClick={() => void send()} disabled={sending || (!draft.trim() && !files.length)}
+            style={{ padding: "8px 14px", display: "flex", alignItems: "center", gap: 6, ...(urgent ? { background: "#dc2626", borderColor: "#dc2626" } : {}) }}>
+            <Send size={15} /> {sending ? "Sending…" : urgent ? "Send urgent" : "Send"}
           </button>
         </div>
       </div>
     </div>
   );
+
+  const readers = readersFor && active ? receiptFor(readersFor, active, reads, me.userId) : null;
 
   return (
     <div className="ep-page">
@@ -541,18 +932,36 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
           <h2 style={{ margin: 0 }}>Chat</h2>
           <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Message colleagues one-to-one or in groups. Only the people in a chat can read it.</div>
         </div>
-        {me.role === "ADMIN" && (
-          <div className="ep-tabs" style={{ margin: 0 }}>
-            <a href="#" className={`ep-tab ${tab === "CHATS" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("CHATS"); }}><MessageSquarePlus size={14} /> My chats</a>
-            <a href="#" className={`ep-tab ${tab === "RECORDS" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("RECORDS"); }}><ShieldCheck size={14} /> Chat records</a>
+        <div className="ep-tabs" style={{ margin: 0 }}>
+          <a href="#" className={`ep-tab ${tab === "CHATS" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("CHATS"); }}><MessageSquarePlus size={14} /> My chats</a>
+          <a href="#" className={`ep-tab ${tab === "DIRECTORY" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("DIRECTORY"); }}><Building2 size={14} /> Directory</a>
+          {me.role === "ADMIN" && <a href="#" className={`ep-tab ${tab === "SETTINGS" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("SETTINGS"); }}><Settings size={14} /> Chat settings</a>}
+          {me.role === "ADMIN" && <a href="#" className={`ep-tab ${tab === "RECORDS" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("RECORDS"); }}><ShieldCheck size={14} /> Chat records</a>}
+        </div>
+      </div>
+      {tab === "RECORDS" && me.role === "ADMIN" ? <ChatRecords />
+        : tab === "SETTINGS" && me.role === "ADMIN" ? <ChatSettings />
+        : tab === "DIRECTORY" ? <Directory me={me.userId} onOpen={openDirect} />
+        : (
+          <div style={{ display: "flex", height: "calc(100vh - 190px)", minHeight: 420, border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden", background: "var(--surface)" }}>
+            {showList && list}
+            {showThread && thread}
           </div>
         )}
-      </div>
-      {tab === "RECORDS" && me.role === "ADMIN" ? <ChatRecords /> : (
-        <div style={{ display: "flex", height: "calc(100vh - 190px)", minHeight: 420, border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden", background: "var(--surface)" }}>
-          {showList && list}
-          {showThread && thread}
-        </div>
+      {readersFor && readers && (
+        <Modal title="Read receipts" onClose={() => setReadersFor(null)}>
+          <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 10, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>"{readersFor.body.length > 120 ? `${readersFor.body.slice(0, 119)}…` : readersFor.body || "📎 file"}"</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6, color: "#b91c1c" }}>Unread ({readers.unread.length})</div>
+              {readers.unread.length ? readers.unread.map((n) => <div key={n} style={{ fontSize: 13, padding: "3px 0" }}>{n}</div>) : <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Nobody</div>}
+            </div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6, color: "#047857" }}>Read ({readers.readers.length})</div>
+              {readers.readers.length ? readers.readers.map((n) => <div key={n} style={{ fontSize: 13, padding: "3px 0" }}>{n}</div>) : <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Nobody yet</div>}
+            </div>
+          </div>
+        </Modal>
       )}
       {picker === "DIRECT" && (
         <PeoplePicker title="New chat" multi={false} exclude={[me.userId]} onClose={() => setPicker(null)}

@@ -108,14 +108,33 @@ async function fetchBlob(path: string) {
   return res.blob();
 }
 
-export type ChatMember = { id: string; full_name: string | null; email: string | null; title: string | null; role: string };
+export type ChatMember = { id: string; full_name: string | null; email: string | null; title: string | null; role: string; joined_at?: string; online?: boolean };
 export type ChatConversation = {
   id: string; kind: "DIRECT" | "GROUP"; title: string | null; created_at: string; last_message_at: string; muted: boolean; my_role: string;
   members: ChatMember[]; unread: number;
+  /** Pinned to the top of my list. */
+  pinned_at: string | null;
+  /** An automatic Division/Department/Section group (members follow the org structure). */
+  is_org: boolean;
+  /** An unread message @mentions me (or @Everyone). */
+  mentioned: boolean;
+  /** An unread urgent message. */
+  urgent_unread: boolean;
   last_message: { body: string; deleted: boolean; kind: string; sender_id: string | null; sender_name: string | null; created_at: string; files: number } | null;
 };
 export type ChatFile = { id: string; name: string; mime: string | null; size: number };
-export type ChatMessage = { id: string; sender_id: string | null; sender_name: string | null; kind: "TEXT" | "SYSTEM"; body: string; created_at: string; deleted: boolean; files: ChatFile[] };
+export type ChatReaction = { emoji: string; user_ids: string[]; names: string[] };
+export type ChatMessage = {
+  id: string; sender_id: string | null; sender_name: string | null; kind: "TEXT" | "SYSTEM"; body: string; created_at: string; updated_at?: string;
+  /** Recalled by its sender. */
+  deleted: boolean; files: ChatFile[];
+  urgent?: boolean; mention_all?: boolean; mentions?: string[];
+  reply_to_id?: string | null;
+  reply_to?: { id: string; sender_name: string | null; deleted: boolean; body: string; files: number } | null;
+  reactions?: ChatReaction[];
+};
+export type ChatRead = { user_id: string; last_read_at: string; joined_at?: string };
+export type ChatDirectoryPerson = { id: string; full_name: string | null; email: string | null; title: string | null; company: string | null; division: string | null; department: string | null; section: string | null; online: boolean };
 
 // POST a JSON body and get a file back (e.g. the Chat transcript export).
 async function postJsonForBlob(path: string, body: unknown) {
@@ -232,26 +251,36 @@ export const api = {
   customRequestsSharedWithMe: () => req("/custom-requests/shared-with-me"),
   // ── Staff Chat (backend modules/chat) ──
   chatConversations: () => req("/chat/conversations") as Promise<ChatConversation[]>,
-  chatUnread: () => req("/chat/unread") as Promise<{ total: number }>,
+  chatUnread: () => req("/chat/unread") as Promise<{ total: number; urgent?: number }>,
   chatOpenDirect: (userId: string) => req("/chat/direct", { method: "POST", body: JSON.stringify({ userId }) }) as Promise<ChatConversation>,
   chatCreateGroup: (title: string, memberIds: string[]) => req("/chat/groups", { method: "POST", body: JSON.stringify({ title, memberIds }) }) as Promise<ChatConversation>,
   chatRename: (id: string, title: string) => req(`/chat/conversations/${id}`, { method: "PUT", body: JSON.stringify({ title }) }),
   chatAddMembers: (id: string, userIds: string[]) => req(`/chat/conversations/${id}/members`, { method: "POST", body: JSON.stringify({ userIds }) }) as Promise<ChatConversation>,
   chatRemoveMember: (id: string, userId: string) => req(`/chat/conversations/${id}/members/${userId}`, { method: "DELETE" }),
   chatMute: (id: string, muted: boolean) => req(`/chat/conversations/${id}/mute`, { method: "PUT", body: JSON.stringify({ muted }) }),
-  chatMessages: (id: string, opts: { after?: string; before?: string; limit?: number } = {}) => {
+  chatMessages: (id: string, opts: { after?: string; before?: string; limit?: number; changedSince?: string } = {}) => {
     const q = new URLSearchParams();
     if (opts.after) q.set("after", opts.after);
     if (opts.before) q.set("before", opts.before);
     if (opts.limit) q.set("limit", String(opts.limit));
-    return req(`/chat/conversations/${id}/messages${q.toString() ? `?${q}` : ""}`) as Promise<{ messages: ChatMessage[]; reads: { user_id: string; last_read_at: string }[] }>;
+    if (opts.changedSince) q.set("changedSince", opts.changedSince);
+    return req(`/chat/conversations/${id}/messages${q.toString() ? `?${q}` : ""}`) as Promise<{ messages: ChatMessage[]; changed?: ChatMessage[]; reads: ChatRead[]; serverNow?: string }>;
   },
-  chatSend: (id: string, body: string, files: File[]) => {
+  chatSend: (id: string, body: string, files: File[], opts: { urgent?: boolean; replyToId?: string | null; mentions?: string[]; mentionAll?: boolean } = {}) => {
     const form = new FormData();
     form.append("body", body);
+    if (opts.urgent) form.append("urgent", "true");
+    if (opts.replyToId) form.append("replyToId", opts.replyToId);
+    if (opts.mentions?.length) form.append("mentions", JSON.stringify(opts.mentions));
+    if (opts.mentionAll) form.append("mentionAll", "true");
     for (const f of files) form.append("files", f);
     return req(`/chat/conversations/${id}/messages`, { method: "POST", body: form }) as Promise<ChatMessage>;
   },
+  chatPin: (id: string, pinned: boolean) => req(`/chat/conversations/${id}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) }),
+  chatReact: (messageId: string, emoji: string) => req(`/chat/messages/${messageId}/reactions`, { method: "POST", body: JSON.stringify({ emoji }) }) as Promise<ChatMessage>,
+  chatDirectory: () => req("/chat/directory") as Promise<ChatDirectoryPerson[]>,
+  chatAdminSettings: () => req("/chat/admin/settings") as Promise<{ autoGroups: string[]; groupCounts: Record<string, number> }>,
+  chatAdminSaveSettings: (autoGroups: string[]) => req("/chat/admin/settings", { method: "PUT", body: JSON.stringify({ autoGroups }) }) as Promise<{ ok: boolean; autoGroups: string[]; result: { groups: number; added: number; removed: number } | null }>,
   chatMarkRead: (id: string) => req(`/chat/conversations/${id}/read`, { method: "POST" }),
   chatDeleteMessage: (messageId: string) => req(`/chat/messages/${messageId}`, { method: "DELETE" }),
   chatAttachmentBlob: (attachmentId: string) => fetchBlob(`/chat/attachments/${attachmentId}`),

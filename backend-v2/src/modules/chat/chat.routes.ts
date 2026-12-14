@@ -16,10 +16,10 @@ import { z } from "zod";
 import { query, pool } from "../../lib/db.js";
 import { requireAuth, type AuthedRequest } from "../../lib/auth.js";
 import { badRequest, forbidden, notFound } from "../../lib/errors.js";
-import { getBooleanSystemSetting, SYSTEM_SETTING_KEYS } from "../../lib/systemSettings.js";
+import { getBooleanSystemSetting, getStringSystemSetting, setStringSystemSetting, SYSTEM_SETTING_KEYS } from "../../lib/systemSettings.js";
 import { persistentDiskStorage, ensureLocalFile } from "../../lib/fileStore.js";
 import { sendPushToUser } from "../../lib/push.js";
-import { notifyChatUnread } from "../../lib/notifications.js";
+import { notifyChatUnread, notifyChatUrgent } from "../../lib/notifications.js";
 import { logger, serializeError } from "../../lib/logger.js";
 import { env } from "../../config/env.js";
 
@@ -77,7 +77,59 @@ export async function ensureChatSchema() {
       size_bytes    integer NOT NULL DEFAULT 0
     )`);
   await query(`CREATE INDEX IF NOT EXISTS idx_chat_attachments_message ON chat_attachments (message_id)`);
+
+  // DingTalk-style additions (2026-12-14). Columns are only ever ADDED here
+  // (never ALTER COLUMN TYPE), and no views sit on these tables.
+  // - reply_to_id: quote-reply.  urgent: a DING (push + email straight away,
+  //   push again until read).  mentions / mention_all: @name / @Everyone,
+  //   which reach people who muted the chat.  updated_at: bumped on recall
+  //   or a reaction so clients pick the change up on their next poll.
+  await query(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS reply_to_id uuid REFERENCES chat_messages(id) ON DELETE SET NULL`);
+  await query(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS urgent boolean NOT NULL DEFAULT false`);
+  await query(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS mentions uuid[] NOT NULL DEFAULT '{}'`);
+  await query(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS mention_all boolean NOT NULL DEFAULT false`);
+  await query(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now()`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_chat_messages_conv_updated ON chat_messages (conversation_id, updated_at)`);
+  await query(`ALTER TABLE chat_members ADD COLUMN IF NOT EXISTS pinned_at timestamptz`);
+  // Automatic Division / Department / Section groups: org_key names the unit
+  // (e.g. "department:<sections.id>"); NULL for every group people make.
+  await query(`ALTER TABLE chat_conversations ADD COLUMN IF NOT EXISTS org_key text`);
+  await query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_org_key ON chat_conversations (org_key) WHERE org_key IS NOT NULL`);
+  await query(`
+    CREATE TABLE IF NOT EXISTS chat_reactions (
+      message_id uuid NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+      user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji      text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (message_id, user_id, emoji)
+    )`);
+  // One row per recipient of an urgent message: how many reminder pushes
+  // went out. Reminders stop once the person has read the chat.
+  await query(`
+    CREATE TABLE IF NOT EXISTS chat_urgent_receipts (
+      message_id       uuid NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+      user_id          uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      reminders        integer NOT NULL DEFAULT 0,
+      last_reminded_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (message_id, user_id)
+    )`);
+  // Online dot: the app shell's unread poll (every 20 s) is the heartbeat.
+  await query(`
+    CREATE TABLE IF NOT EXISTS chat_presence (
+      user_id      uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      last_seen_at timestamptz NOT NULL DEFAULT now()
+    )`);
 }
+
+const RECALL_WINDOW_HOURS = 24;
+const ONLINE_WITHIN_SECONDS = 90;
+const URGENT_REMINDER_EVERY_MINUTES = 15;
+const URGENT_MAX_REMINDERS = 3;
+const URGENT_PER_HOUR_LIMIT = 10;
+const MAX_ORG_GROUP_MEMBERS = 3000;
+export const REACTION_EMOJIS = ["👍", "❤️", "😂", "✅", "🙏", "👀"];
+export const AUTO_GROUP_LEVELS = ["DIVISION", "DEPARTMENT", "SECTION"] as const;
+type AutoGroupLevel = (typeof AUTO_GROUP_LEVELS)[number];
 
 const isEnabled = () => getBooleanSystemSetting(SYSTEM_SETTING_KEYS.chatModuleEnabled, false);
 
@@ -124,9 +176,13 @@ async function requireActiveMember(conversationId: string, userId: string) {
 async function listConversations(userId: string, onlyId?: string) {
   return query<any>(
     `SELECT c.id, c.kind, c.title, c.created_at, c.last_message_at, m.muted, m.role AS my_role,
-            (SELECT json_agg(json_build_object('id', u.id, 'full_name', u.full_name, 'email', u.email, 'title', u.title, 'role', cm.role)
+            m.pinned_at, c.org_key IS NOT NULL AS is_org,
+            (SELECT json_agg(json_build_object('id', u.id, 'full_name', u.full_name, 'email', u.email, 'title', u.title, 'role', cm.role,
+                                               'joined_at', cm.joined_at,
+                                               'online', COALESCE(p.last_seen_at > now() - make_interval(secs => ${ONLINE_WITHIN_SECONDS}), false))
                        ORDER BY u.full_name)
                FROM chat_members cm JOIN users u ON u.id = cm.user_id
+               LEFT JOIN chat_presence p ON p.user_id = cm.user_id
               WHERE cm.conversation_id = c.id AND cm.left_at IS NULL) AS members,
             (SELECT json_build_object('body', CASE WHEN lm.deleted_at IS NOT NULL THEN '' ELSE left(lm.body, 140) END,
                                       'deleted', lm.deleted_at IS NOT NULL, 'kind', lm.kind,
@@ -136,13 +192,41 @@ async function listConversations(userId: string, onlyId?: string) {
               WHERE lm.conversation_id = c.id ORDER BY lm.created_at DESC LIMIT 1) AS last_message,
             (SELECT count(*)::int FROM chat_messages um
               WHERE um.conversation_id = c.id AND um.created_at > m.last_read_at
-                AND um.sender_id IS DISTINCT FROM $1 AND um.deleted_at IS NULL AND um.kind = 'TEXT') AS unread
+                AND um.sender_id IS DISTINCT FROM $1 AND um.deleted_at IS NULL AND um.kind = 'TEXT') AS unread,
+            EXISTS (SELECT 1 FROM chat_messages um
+                     WHERE um.conversation_id = c.id AND um.created_at > m.last_read_at AND um.sender_id IS DISTINCT FROM $1
+                       AND um.deleted_at IS NULL AND (um.mention_all OR $1 = ANY(um.mentions))) AS mentioned,
+            EXISTS (SELECT 1 FROM chat_messages um
+                     WHERE um.conversation_id = c.id AND um.created_at > m.last_read_at AND um.sender_id IS DISTINCT FROM $1
+                       AND um.deleted_at IS NULL AND um.urgent) AS urgent_unread
        FROM chat_members m JOIN chat_conversations c ON c.id = m.conversation_id
       WHERE m.user_id = $1 AND m.left_at IS NULL ${onlyId ? "AND c.id = $2" : ""}
-      ORDER BY c.last_message_at DESC`,
+      ORDER BY (m.pinned_at IS NULL), c.last_message_at DESC`,
     onlyId ? [userId, onlyId] : [userId]
   );
 }
+
+// One message as the app shows it: text (blank once recalled), files, the
+// message it replies to, @mentions, urgent flag and reactions.
+const MESSAGE_SELECT = `
+  SELECT m.id, m.sender_id, u.full_name AS sender_name, m.kind, m.created_at, m.updated_at,
+         CASE WHEN m.deleted_at IS NOT NULL THEN '' ELSE m.body END AS body,
+         m.deleted_at IS NOT NULL AS deleted,
+         m.urgent, m.mention_all, m.mentions, m.reply_to_id,
+         CASE WHEN m.deleted_at IS NOT NULL THEN '[]'::json ELSE COALESCE(
+           (SELECT json_agg(json_build_object('id', a.id, 'name', a.original_name, 'mime', a.mime_type, 'size', a.size_bytes))
+              FROM chat_attachments a WHERE a.message_id = m.id), '[]'::json) END AS files,
+         (SELECT json_build_object('id', r.id, 'sender_name', ru.full_name, 'deleted', r.deleted_at IS NOT NULL,
+                                   'body', CASE WHEN r.deleted_at IS NOT NULL THEN '' ELSE left(r.body, 160) END,
+                                   'files', (SELECT count(*) FROM chat_attachments ra WHERE ra.message_id = r.id))
+            FROM chat_messages r LEFT JOIN users ru ON ru.id = r.sender_id WHERE r.id = m.reply_to_id) AS reply_to,
+         COALESCE((SELECT json_agg(x ORDER BY x.first_at)
+                     FROM (SELECT cr.emoji, min(cr.created_at) AS first_at,
+                                  array_agg(cr.user_id ORDER BY cr.created_at) AS user_ids,
+                                  array_agg(COALESCE(cu.full_name, cu.email) ORDER BY cr.created_at) AS names
+                             FROM chat_reactions cr JOIN users cu ON cu.id = cr.user_id
+                            WHERE cr.message_id = m.id GROUP BY cr.emoji) x), '[]'::json) AS reactions
+    FROM chat_messages m LEFT JOIN users u ON u.id = m.sender_id`;
 
 async function loadMessages(conversationId: string, opts: { after?: string; before?: string; limit: number }) {
   const params: unknown[] = [conversationId];
@@ -152,19 +236,26 @@ async function loadMessages(conversationId: string, opts: { after?: string; befo
   params.push(opts.limit);
   const order = opts.after ? "ASC" : "DESC";
   const rows = await query<any>(
-    `SELECT m.id, m.sender_id, u.full_name AS sender_name, m.kind, m.created_at,
-            CASE WHEN m.deleted_at IS NOT NULL THEN '' ELSE m.body END AS body,
-            m.deleted_at IS NOT NULL AS deleted,
-            CASE WHEN m.deleted_at IS NOT NULL THEN '[]'::json ELSE COALESCE(
-              (SELECT json_agg(json_build_object('id', a.id, 'name', a.original_name, 'mime', a.mime_type, 'size', a.size_bytes))
-                 FROM chat_attachments a WHERE a.message_id = m.id), '[]'::json) END AS files
-       FROM chat_messages m LEFT JOIN users u ON u.id = m.sender_id
+    `${MESSAGE_SELECT}
       WHERE m.conversation_id = $1 ${where}
       ORDER BY m.created_at ${order}
       LIMIT $${params.length}`,
     params
   );
   return opts.after ? rows : rows.reverse();
+}
+
+// Messages already on screen that changed (recalled, reacted to) since the
+// client's last poll - `since` is the server's own clock from that poll, so
+// a server whose clock is off (PROD2 once ran 2 h fast) can't skip changes.
+async function loadChangedMessages(conversationId: string, since: string, upTo: string) {
+  return query<any>(
+    `${MESSAGE_SELECT}
+      WHERE m.conversation_id = $1 AND m.updated_at > $2::timestamptz AND m.created_at <= $3::timestamptz
+      ORDER BY m.created_at
+      LIMIT 200`,
+    [conversationId, since, upTo]
+  );
 }
 
 async function systemMessage(conversationId: string, actorId: string, body: string) {
@@ -191,20 +282,36 @@ chatRouter.get("/conversations", async (req: AuthedRequest, res, next) => {
   } catch (err) { return next(err); }
 });
 
-// Badge: total unread across conversations (cheap; polled by the app shell).
+// Badge: total unread across conversations (cheap; polled by the app shell
+// every 20 s, which also keeps this person's online dot lit). A muted chat
+// still counts when the message is urgent or @mentions them.
 chatRouter.get("/unread", async (req: AuthedRequest, res, next) => {
   try {
-    const rows = await query<{ total: number }>(
-      `SELECT count(*)::int AS total
+    const me = req.user!.userId;
+    await query(
+      `INSERT INTO chat_presence (user_id, last_seen_at) VALUES ($1, now())
+       ON CONFLICT (user_id) DO UPDATE SET last_seen_at = now()`,
+      [me]
+    );
+    const rows = await query<{ total: number; urgent: number }>(
+      `SELECT count(*)::int AS total, count(*) FILTER (WHERE um.urgent)::int AS urgent
          FROM chat_members m JOIN chat_messages um ON um.conversation_id = m.conversation_id
-        WHERE m.user_id = $1 AND m.left_at IS NULL AND m.muted = false
+        WHERE m.user_id = $1 AND m.left_at IS NULL
+          AND (m.muted = false OR um.urgent OR um.mention_all OR $1 = ANY(um.mentions))
           AND um.created_at > m.last_read_at AND um.sender_id IS DISTINCT FROM $1
           AND um.deleted_at IS NULL AND um.kind = 'TEXT'`,
-      [req.user!.userId]
+      [me]
     );
-    return res.json({ total: rows[0]?.total ?? 0 });
+    return res.json({ total: rows[0]?.total ?? 0, urgent: rows[0]?.urgent ?? 0 });
   } catch (err) { return next(err); }
 });
+
+// Automatic (org) groups follow the org structure: nobody renames them or
+// adds, removes or leaves people by hand. Muting is still allowed.
+async function refuseIfOrgGroup(conversationId: string, action: string) {
+  const row = (await query<{ org_key: string | null }>(`SELECT org_key FROM chat_conversations WHERE id = $1`, [conversationId]))[0];
+  if (row?.org_key) throw badRequest(`This is an automatic group for everyone in the unit - you can't ${action}. You can mute it.`);
+}
 
 // Get-or-create the one direct conversation between me and someone else.
 chatRouter.post("/direct", async (req: AuthedRequest, res, next) => {
@@ -273,6 +380,7 @@ chatRouter.post("/groups", async (req: AuthedRequest, res, next) => {
 chatRouter.put("/conversations/:id", async (req: AuthedRequest, res, next) => {
   try {
     await requireActiveMember(req.params.id, req.user!.userId);
+    await refuseIfOrgGroup(req.params.id, "rename it");
     const parsed = z.object({ title: z.string().trim().min(1).max(80) }).safeParse(req.body);
     if (!parsed.success) throw badRequest("Give the group a name");
     const upd = await query(`UPDATE chat_conversations SET title = $2 WHERE id = $1 AND kind = 'GROUP' RETURNING id`, [req.params.id, parsed.data.title]);
@@ -286,6 +394,7 @@ chatRouter.put("/conversations/:id", async (req: AuthedRequest, res, next) => {
 chatRouter.post("/conversations/:id/members", async (req: AuthedRequest, res, next) => {
   try {
     await requireActiveMember(req.params.id, req.user!.userId);
+    await refuseIfOrgGroup(req.params.id, "add people");
     const conv = (await query<{ kind: string }>(`SELECT kind FROM chat_conversations WHERE id = $1`, [req.params.id]))[0];
     if (conv?.kind !== "GROUP") throw badRequest("People can only be added to a group");
     const parsed = z.object({ userIds: z.array(z.string().uuid()).min(1).max(MAX_GROUP_MEMBERS) }).safeParse(req.body);
@@ -314,6 +423,7 @@ chatRouter.delete("/conversations/:id/members/:userId", async (req: AuthedReques
   try {
     const me = req.user!.userId;
     const mine = await requireActiveMember(req.params.id, me);
+    await refuseIfOrgGroup(req.params.id, targetAction(req.params.userId === me));
     const target = req.params.userId;
     const conv = (await query<{ kind: string }>(`SELECT kind FROM chat_conversations WHERE id = $1`, [req.params.id]))[0];
     if (target !== me && (conv?.kind !== "GROUP" || mine.role !== "OWNER")) throw forbidden("Only the group's owner can remove people");
@@ -334,6 +444,23 @@ chatRouter.delete("/conversations/:id/members/:userId", async (req: AuthedReques
   } catch (err) { return next(err); }
 });
 
+function targetAction(self: boolean) {
+  return self ? "leave it" : "remove people";
+}
+
+// Pin a chat to the top of my list.
+chatRouter.put("/conversations/:id/pin", async (req: AuthedRequest, res, next) => {
+  try {
+    await requireActiveMember(req.params.id, req.user!.userId);
+    const pinned = z.object({ pinned: z.boolean() }).parse(req.body).pinned;
+    await query(
+      `UPDATE chat_members SET pinned_at = CASE WHEN $3 THEN now() ELSE NULL END WHERE conversation_id = $1 AND user_id = $2`,
+      [req.params.id, req.user!.userId, pinned]
+    );
+    return res.json({ ok: true, pinned });
+  } catch (err) { return next(err); }
+});
+
 chatRouter.put("/conversations/:id/mute", async (req: AuthedRequest, res, next) => {
   try {
     await requireActiveMember(req.params.id, req.user!.userId);
@@ -350,14 +477,20 @@ chatRouter.get("/conversations/:id/messages", async (req: AuthedRequest, res, ne
     await requireActiveMember(req.params.id, req.user!.userId);
     const after = typeof req.query.after === "string" && !Number.isNaN(Date.parse(req.query.after)) ? req.query.after : undefined;
     const before = typeof req.query.before === "string" && !Number.isNaN(Date.parse(req.query.before)) ? req.query.before : undefined;
+    const changedSince = typeof req.query.changedSince === "string" && !Number.isNaN(Date.parse(req.query.changedSince)) ? req.query.changedSince : undefined;
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
+    // The database's clock, shared by every server: the client sends it back
+    // as changedSince on its next poll.
+    const serverNow = (await query<{ now: string }>(`SELECT now()::text AS now`))[0].now;
     const messages = await loadMessages(req.params.id, { after, before, limit });
-    // Read receipts for 1-to-1: when the other person last read.
-    const reads = await query<{ user_id: string; last_read_at: string }>(
-      `SELECT user_id, last_read_at FROM chat_members WHERE conversation_id = $1 AND left_at IS NULL AND user_id <> $2`,
+    const changed = changedSince && after ? await loadChangedMessages(req.params.id, changedSince, after) : [];
+    // Read receipts: when each other member last read the chat, and when they
+    // joined (a message from before someone joined isn't "unread" by them).
+    const reads = await query<{ user_id: string; last_read_at: string; joined_at: string }>(
+      `SELECT user_id, last_read_at, joined_at FROM chat_members WHERE conversation_id = $1 AND left_at IS NULL AND user_id <> $2`,
       [req.params.id, req.user!.userId]
     );
-    return res.json({ messages, reads });
+    return res.json({ messages, changed, reads, serverNow });
   } catch (err) { return next(err); }
 });
 
@@ -369,9 +502,46 @@ chatRouter.post("/conversations/:id/messages", upload.array("files", MAX_FILES),
     if (!body && !files.length) throw badRequest("Write a message or attach a file");
     if (body.length > MAX_BODY) throw badRequest(`A message can be at most ${MAX_BODY} characters`);
     const me = req.user!.userId;
+    const conv = (await query<{ kind: string }>(`SELECT kind FROM chat_conversations WHERE id = $1`, [req.params.id]))[0];
+
+    // Multipart fields arrive as strings.
+    const urgent = String(req.body?.urgent ?? "") === "true";
+    if (urgent && !body) throw badRequest("An urgent message needs some text");
+    if (urgent) {
+      const recent = (await query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM chat_messages WHERE sender_id = $1 AND urgent AND created_at > now() - interval '1 hour'`,
+        [me]
+      ))[0].n;
+      if (recent >= URGENT_PER_HOUR_LIMIT) throw badRequest(`You can send at most ${URGENT_PER_HOUR_LIMIT} urgent messages an hour`);
+    }
+    let replyToId: string | null = null;
+    if (req.body?.replyToId) {
+      const r = (await query<{ id: string }>(
+        `SELECT id FROM chat_messages WHERE id = $1 AND conversation_id = $2`,
+        [z.string().uuid().parse(String(req.body.replyToId)), req.params.id]
+      ))[0];
+      if (!r) throw badRequest("The message you replied to isn't in this chat");
+      replyToId = r.id;
+    }
+    // @mentions: only people who are in this chat (never the sender).
+    let mentionIds: string[] = [];
+    const mentionAll = conv?.kind === "GROUP" && String(req.body?.mentionAll ?? "") === "true";
+    if (req.body?.mentions) {
+      let raw: unknown = [];
+      try { raw = JSON.parse(String(req.body.mentions) || "[]"); } catch { raw = []; }
+      const asked = z.array(z.string().uuid()).max(MAX_ORG_GROUP_MEMBERS).safeParse(raw);
+      if (asked.success && asked.data.length) {
+        mentionIds = (await query<{ user_id: string }>(
+          `SELECT user_id FROM chat_members WHERE conversation_id = $1 AND left_at IS NULL AND user_id = ANY($2::uuid[]) AND user_id <> $3`,
+          [req.params.id, asked.data, me]
+        )).map((r) => r.user_id);
+      }
+    }
+
     const msg = (await query<{ id: string; created_at: string }>(
-      `INSERT INTO chat_messages (conversation_id, sender_id, body) VALUES ($1, $2, $3) RETURNING id, created_at`,
-      [req.params.id, me, body]
+      `INSERT INTO chat_messages (conversation_id, sender_id, body, urgent, reply_to_id, mentions, mention_all)
+       VALUES ($1, $2, $3, $4, $5, $6::uuid[], $7) RETURNING id, created_at`,
+      [req.params.id, me, body, urgent, replyToId, mentionIds, mentionAll]
     ))[0];
     for (const f of files) {
       await query(
@@ -381,7 +551,8 @@ chatRouter.post("/conversations/:id/messages", upload.array("files", MAX_FILES),
     }
     await query(`UPDATE chat_conversations SET last_message_at = $2 WHERE id = $1`, [req.params.id, msg.created_at]);
     await query(`UPDATE chat_members SET last_read_at = $3 WHERE conversation_id = $1 AND user_id = $2`, [req.params.id, me, msg.created_at]);
-    void pushToOthers(req.params.id, me, req.user!.fullName || "A colleague", body, files.length);
+    void pushToOthers(req.params.id, me, req.user!.fullName || "A colleague", body, files.length, { urgent, mentionIds, mentionAll });
+    if (urgent) void sendUrgent(msg.id, req.params.id, me, req.user!.fullName || "A colleague", body);
     const sent = (await loadMessages(req.params.id, { after: new Date(new Date(msg.created_at).getTime() - 1).toISOString(), limit: 5 })).find((m) => m.id === msg.id);
     return res.status(201).json(sent);
   } catch (err) {
@@ -390,16 +561,23 @@ chatRouter.post("/conversations/:id/messages", upload.array("files", MAX_FILES),
   }
 });
 
-async function pushToOthers(conversationId: string, senderId: string, senderName: string, body: string, fileCount: number) {
+async function pushToOthers(conversationId: string, senderId: string, senderName: string, body: string, fileCount: number,
+  extra: { urgent: boolean; mentionIds: string[]; mentionAll: boolean }) {
   try {
     const conv = (await query<{ kind: string; title: string | null }>(`SELECT kind, title FROM chat_conversations WHERE id = $1`, [conversationId]))[0];
-    const recipients = await query<{ user_id: string }>(
-      `SELECT user_id FROM chat_members WHERE conversation_id = $1 AND user_id <> $2 AND left_at IS NULL AND muted = false`,
+    // Muted members still get a push when they're @mentioned (or @Everyone),
+    // and every member gets an urgent one (sendUrgent, below).
+    const recipients = await query<{ user_id: string; muted: boolean }>(
+      `SELECT user_id, muted FROM chat_members WHERE conversation_id = $1 AND user_id <> $2 AND left_at IS NULL`,
       [conversationId, senderId]
     );
     const preview = body ? (body.length > 120 ? `${body.slice(0, 119)}…` : body) : `📎 ${fileCount} file${fileCount === 1 ? "" : "s"}`;
-    const title = conv?.kind === "GROUP" ? `${senderName} in ${conv.title || "a group"}` : senderName;
+    const where = conv?.kind === "GROUP" ? ` in ${conv.title || "a group"}` : "";
     for (const r of recipients) {
+      if (extra.urgent) continue;
+      const mentioned = extra.mentionAll || extra.mentionIds.includes(r.user_id);
+      if (r.muted && !mentioned) continue;
+      const title = mentioned && conv?.kind === "GROUP" ? `${senderName} mentioned you${where}` : `${senderName}${where}`;
       void sendPushToUser(r.user_id, { title, body: preview, data: { type: "chat", conversationId } });
     }
   } catch (error) {
@@ -418,13 +596,21 @@ chatRouter.post("/conversations/:id/read", async (req: AuthedRequest, res, next)
   } catch (err) { return next(err); }
 });
 
-// Delete your own message: its text and files are hidden from everyone in the
-// chat. The record stays for the logged admin export (policy above).
+// Recall your own message within 24 hours: its text and files are hidden
+// from everyone in the chat ("... recalled a message"). The record stays for
+// the logged admin export (policy above). Any reminders for it stop.
 chatRouter.delete("/messages/:id", async (req: AuthedRequest, res, next) => {
   try {
     if (!z.string().uuid().safeParse(req.params.id).success) throw notFound();
+    const own = (await query<{ created_at: string; deleted_at: string | null; old: boolean }>(
+      `SELECT created_at, deleted_at, created_at < now() - make_interval(hours => $3) AS old
+         FROM chat_messages WHERE id = $1 AND sender_id = $2 AND kind = 'TEXT'`,
+      [req.params.id, req.user!.userId, RECALL_WINDOW_HOURS]
+    ))[0];
+    if (!own || own.deleted_at) throw notFound("Message not found");
+    if (own.old) throw badRequest(`A message can only be recalled within ${RECALL_WINDOW_HOURS} hours of sending it`);
     const r = await query(
-      `UPDATE chat_messages SET deleted_at = now()
+      `UPDATE chat_messages SET deleted_at = now(), updated_at = now()
         WHERE id = $1 AND sender_id = $2 AND kind = 'TEXT' AND deleted_at IS NULL
           AND EXISTS (SELECT 1 FROM chat_members m WHERE m.conversation_id = chat_messages.conversation_id AND m.user_id = $2 AND m.left_at IS NULL)
         RETURNING id`,
@@ -432,6 +618,28 @@ chatRouter.delete("/messages/:id", async (req: AuthedRequest, res, next) => {
     );
     if (!r.length) throw notFound("Message not found");
     return res.json({ ok: true });
+  } catch (err) { return next(err); }
+});
+
+// React to a message (toggle): one of a fixed set of emoji.
+chatRouter.post("/messages/:id/reactions", async (req: AuthedRequest, res, next) => {
+  try {
+    if (!z.string().uuid().safeParse(req.params.id).success) throw notFound();
+    const emoji = z.object({ emoji: z.string() }).parse(req.body).emoji;
+    if (!REACTION_EMOJIS.includes(emoji)) throw badRequest("That reaction isn't available");
+    const msg = (await query<{ conversation_id: string; deleted_at: string | null; kind: string }>(
+      `SELECT conversation_id, deleted_at, kind FROM chat_messages WHERE id = $1`, [req.params.id]
+    ))[0];
+    if (!msg || msg.deleted_at || msg.kind !== "TEXT") throw notFound("Message not found");
+    const me = req.user!.userId;
+    await requireActiveMember(msg.conversation_id, me);
+    const removed = await query(`DELETE FROM chat_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3 RETURNING emoji`, [req.params.id, me, emoji]);
+    if (!removed.length) {
+      await query(`INSERT INTO chat_reactions (message_id, user_id, emoji) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [req.params.id, me, emoji]);
+    }
+    await query(`UPDATE chat_messages SET updated_at = now() WHERE id = $1`, [req.params.id]);
+    const row = (await query<any>(`${MESSAGE_SELECT} WHERE m.id = $1`, [req.params.id]))[0];
+    return res.json(row);
   } catch (err) { return next(err); }
 });
 
@@ -458,6 +666,214 @@ chatRouter.get("/attachments/:id", async (req: AuthedRequest, res: Response, nex
   } catch (err) { return next(err); }
 });
 
+// ── Urgent (DING) ───────────────────────────────────────────────────────────
+// Everyone else in the chat - muted or not - gets a push and an email at
+// once, then up to URGENT_MAX_REMINDERS more pushes, URGENT_REMINDER_EVERY_MINUTES
+// apart, until they open the chat. (SMS can join this once the SMS gateway is
+// reachable from the servers.)
+async function sendUrgent(messageId: string, conversationId: string, senderId: string, senderName: string, body: string) {
+  try {
+    const conv = (await query<{ kind: string; title: string | null }>(`SELECT kind, title FROM chat_conversations WHERE id = $1`, [conversationId]))[0];
+    const recipients = await query<{ user_id: string; email: string | null; full_name: string | null }>(
+      `WITH ins AS (
+         INSERT INTO chat_urgent_receipts (message_id, user_id)
+         SELECT $1, m.user_id FROM chat_members m JOIN users u ON u.id = m.user_id
+          WHERE m.conversation_id = $2 AND m.user_id <> $3 AND m.left_at IS NULL AND u.is_active = true
+         ON CONFLICT DO NOTHING
+         RETURNING user_id)
+       SELECT ins.user_id, u.email, u.full_name FROM ins JOIN users u ON u.id = ins.user_id`,
+      [messageId, conversationId, senderId]
+    );
+    const where = conv?.kind === "GROUP" ? ` in ${conv.title || "a group"}` : "";
+    const preview = body.length > 140 ? `${body.slice(0, 139)}…` : body;
+    const chatUrl = `${env.APP_URL.replace(/\/$/, "")}/?chat=1`;
+    for (const r of recipients) {
+      void sendPushToUser(r.user_id, { title: `🔔 Urgent from ${senderName}${where}`, body: preview, data: { type: "chat", conversationId, urgent: true } });
+      if (r.email) void notifyChatUrgent({ email: r.email, name: r.full_name, fromName: senderName, where: conv?.kind === "GROUP" ? conv.title || "a group" : null, body, chatUrl });
+    }
+    logger.info("chat_urgent_sent", { conversation_id: conversationId, recipients: recipients.length });
+  } catch (error) {
+    logger.warn("chat_urgent_failed", { conversation_id: conversationId, error: serializeError(error) });
+  }
+}
+
+// Reminder pushes for urgent messages still unread. The UPDATE ... RETURNING
+// claims each reminder, so with several servers it still goes out once.
+export async function runChatUrgentReminders() {
+  if (!(await isEnabled())) return;
+  const due = await query<{ user_id: string; conversation_id: string; body: string; sender_name: string | null; kind: string; title: string | null; reminders: number }>(
+    `UPDATE chat_urgent_receipts r SET reminders = r.reminders + 1, last_reminded_at = now()
+       FROM chat_messages x
+       JOIN chat_members m ON m.conversation_id = x.conversation_id
+       JOIN chat_conversations c ON c.id = x.conversation_id
+      WHERE r.message_id = x.id AND m.user_id = r.user_id AND m.left_at IS NULL
+        AND x.deleted_at IS NULL AND x.created_at > now() - interval '24 hours'
+        AND m.last_read_at < x.created_at
+        AND r.reminders < $1 AND r.last_reminded_at < now() - make_interval(mins => $2)
+     RETURNING r.user_id, x.conversation_id, x.body, r.reminders, c.kind, c.title,
+               (SELECT full_name FROM users WHERE id = x.sender_id) AS sender_name`,
+    [URGENT_MAX_REMINDERS, URGENT_REMINDER_EVERY_MINUTES]
+  );
+  for (const d of due) {
+    const where = d.kind === "GROUP" ? ` in ${d.title || "a group"}` : "";
+    const preview = d.body.length > 140 ? `${d.body.slice(0, 139)}…` : d.body;
+    void sendPushToUser(d.user_id, {
+      title: `🔔 Reminder ${d.reminders}/${URGENT_MAX_REMINDERS}: urgent from ${d.sender_name || "a colleague"}${where}`,
+      body: preview, data: { type: "chat", conversationId: d.conversation_id, urgent: true }
+    });
+  }
+  if (due.length) logger.info("chat_urgent_reminders_sent", { count: due.length });
+}
+
+// ── Directory: everyone by Company > Division > Department > Section ────────
+// (UI names. In the database: divisions.name > users.department >
+// sections.name via section_id > teams.name via team_id.)
+chatRouter.get("/directory", async (_req: AuthedRequest, res, next) => {
+  try {
+    const rows = await query<any>(
+      `SELECT u.id, u.full_name, u.email, u.title,
+              d.name AS company, NULLIF(trim(u.department), '') AS division, s.name AS department, t.name AS section,
+              COALESCE(p.last_seen_at > now() - make_interval(secs => ${ONLINE_WITHIN_SECONDS}), false) AS online
+         FROM users u
+         LEFT JOIN divisions d ON d.id = u.division_id
+         LEFT JOIN sections s ON s.id = u.section_id
+         LEFT JOIN teams t ON t.id = u.team_id
+         LEFT JOIN chat_presence p ON p.user_id = u.id
+        WHERE u.is_active = true
+        ORDER BY u.full_name`
+    );
+    return res.json(rows);
+  } catch (err) { return next(err); }
+});
+
+// ── Automatic group chats (admin switch per level) ──────────────────────────
+async function autoGroupLevels(): Promise<AutoGroupLevel[]> {
+  const raw = (await getStringSystemSetting(SYSTEM_SETTING_KEYS.chatAutoGroups, "")) || "";
+  return raw.split(",").map((v) => v.trim().toUpperCase()).filter((v): v is AutoGroupLevel => (AUTO_GROUP_LEVELS as readonly string[]).includes(v));
+}
+
+// Every unit of the switched-on levels with 2+ active people gets one group
+// whose members follow the org structure: people who join the unit are
+// added, people who move out or are deactivated are taken out. A level that
+// is switched off turns its groups into ordinary groups (history kept).
+// One server at a time (advisory lock); the unique org_key stops doubles.
+export async function syncChatOrgGroups(): Promise<{ groups: number; added: number; removed: number } | null> {
+  if (!(await isEnabled())) return null;
+  const levels = await autoGroupLevels();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const lock = await client.query<{ ok: boolean }>(`SELECT pg_try_advisory_xact_lock(hashtext('flowdesk_chat_org_sync')) AS ok`);
+    if (!lock.rows[0]?.ok) { await client.query("ROLLBACK"); return null; }
+
+    const keyExpr: Record<AutoGroupLevel, string> = {
+      DIVISION: `CASE WHEN NULLIF(trim(u.department), '') IS NULL THEN NULL
+                      ELSE 'division:' || COALESCE(u.division_id::text, '-') || ':' || lower(trim(u.department)) END`,
+      DEPARTMENT: `CASE WHEN u.section_id IS NULL THEN NULL ELSE 'department:' || u.section_id::text END`,
+      SECTION: `CASE WHEN u.team_id IS NULL THEN NULL ELSE 'section:' || u.team_id::text END`
+    };
+    const titleExpr: Record<AutoGroupLevel, string> = {
+      DIVISION: `trim(u.department) || COALESCE(' (' || d.name || ')', '')`,
+      DEPARTMENT: `s.name`,
+      SECTION: `t.name`
+    };
+    const wanted = new Map<string, { title: string; userIds: string[] }>();
+    for (const level of levels) {
+      const rows = (await client.query<{ org_key: string; title: string; user_ids: string[] }>(
+        `SELECT ${keyExpr[level]} AS org_key, min(${titleExpr[level]}) AS title, array_agg(u.id) AS user_ids
+           FROM users u
+           LEFT JOIN divisions d ON d.id = u.division_id
+           LEFT JOIN sections s ON s.id = u.section_id
+           LEFT JOIN teams t ON t.id = u.team_id
+          WHERE u.is_active = true AND ${keyExpr[level]} IS NOT NULL
+          GROUP BY 1
+         HAVING count(*) >= 2`
+      )).rows;
+      for (const r of rows) wanted.set(r.org_key, { title: (r.title || "Team").slice(0, 80), userIds: r.user_ids.slice(0, MAX_ORG_GROUP_MEMBERS) });
+    }
+
+    let added = 0;
+    let removed = 0;
+    for (const [orgKey, unit] of wanted) {
+      const existing = (await client.query<{ id: string; title: string | null }>(`SELECT id, title FROM chat_conversations WHERE org_key = $1`, [orgKey])).rows[0];
+      let id = existing?.id;
+      if (!id) {
+        id = (await client.query<{ id: string }>(
+          `INSERT INTO chat_conversations (kind, title, org_key) VALUES ('GROUP', $1, $2) RETURNING id`,
+          [unit.title, orgKey]
+        )).rows[0].id;
+        await client.query(
+          `INSERT INTO chat_messages (conversation_id, sender_id, kind, body)
+           VALUES ($1, NULL, 'SYSTEM', $2)`,
+          [id, `Automatic group for everyone in ${unit.title}. People are added and removed as they join or leave it.`]
+        );
+      } else if (existing.title !== unit.title) {
+        await client.query(`UPDATE chat_conversations SET title = $2 WHERE id = $1`, [id, unit.title]);
+      }
+      const joined = (await client.query<{ full_name: string | null }>(
+        `WITH j AS (
+           INSERT INTO chat_members (conversation_id, user_id)
+           SELECT $1, u FROM unnest($2::uuid[]) AS u
+           ON CONFLICT (conversation_id, user_id) DO UPDATE SET left_at = NULL, joined_at = now(), last_read_at = now()
+           WHERE chat_members.left_at IS NOT NULL
+           RETURNING user_id)
+         SELECT u.full_name FROM j JOIN users u ON u.id = j.user_id`,
+        [id, unit.userIds]
+      )).rows;
+      const left = (await client.query<{ full_name: string | null }>(
+        `WITH l AS (
+           UPDATE chat_members SET left_at = now(), pinned_at = NULL
+            WHERE conversation_id = $1 AND left_at IS NULL AND NOT (user_id = ANY($2::uuid[]))
+           RETURNING user_id)
+         SELECT u.full_name FROM l JOIN users u ON u.id = l.user_id`,
+        [id, unit.userIds]
+      )).rows;
+      // A brand-new group lists nobody as "joined" - everyone starts together.
+      if (existing && joined.length) {
+        await client.query(`INSERT INTO chat_messages (conversation_id, sender_id, kind, body) VALUES ($1, NULL, 'SYSTEM', $2)`,
+          [id, `${joined.map((j) => j.full_name || "Someone").join(", ")} joined ${unit.title}`.slice(0, MAX_BODY)]);
+      }
+      if (left.length) {
+        await client.query(`INSERT INTO chat_messages (conversation_id, sender_id, kind, body) VALUES ($1, NULL, 'SYSTEM', $2)`,
+          [id, `${left.map((j) => j.full_name || "Someone").join(", ")} left ${unit.title}`.slice(0, MAX_BODY)]);
+      }
+      if ((existing && joined.length) || left.length || !existing) {
+        await client.query(`UPDATE chat_conversations SET last_message_at = now() WHERE id = $1`, [id]);
+      }
+      if (existing) added += joined.length; else added += unit.userIds.length;
+      removed += left.length;
+    }
+
+    // Groups whose unit no longer qualifies (level switched off, unit gone or
+    // down to one person) become ordinary groups.
+    const orphans = (await client.query<{ id: string }>(
+      `UPDATE chat_conversations SET org_key = NULL
+        WHERE org_key IS NOT NULL AND NOT (org_key = ANY($1::text[]))
+       RETURNING id`,
+      [[...wanted.keys()]]
+    )).rows;
+    for (const o of orphans) {
+      await client.query(`INSERT INTO chat_messages (conversation_id, sender_id, kind, body) VALUES ($1, NULL, 'SYSTEM', $2)`,
+        [o.id, "This is no longer an automatic group. It stays as an ordinary group: people can now leave it or be added."]);
+      // Ordinary groups need an owner: the longest-standing member.
+      await client.query(
+        `UPDATE chat_members SET role = 'OWNER'
+          WHERE conversation_id = $1 AND user_id = (
+            SELECT user_id FROM chat_members WHERE conversation_id = $1 AND left_at IS NULL ORDER BY joined_at LIMIT 1)`,
+        [o.id]
+      );
+    }
+    await client.query("COMMIT");
+    if (added || removed || orphans.length) logger.info("chat_org_groups_synced", { groups: wanted.size, added, removed, released: orphans.length });
+    return { groups: wanted.size, added, removed };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 // ── Admin: logged export of one conversation (HR/legal requests) ────────────
 // Admins never browse messages in the app. They can find a person's
 // conversations (who, when, how many - no content) and export one transcript
@@ -466,6 +882,32 @@ chatRouter.get("/attachments/:id", async (req: AuthedRequest, res: Response, nex
 function requireAdmin(req: AuthedRequest) {
   if (req.user!.role !== "ADMIN") throw forbidden("Only an administrator can do this");
 }
+
+chatRouter.get("/admin/settings", async (req: AuthedRequest, res, next) => {
+  try {
+    requireAdmin(req);
+    const counts = await query<{ level: string; groups: number }>(
+      `SELECT split_part(org_key, ':', 1) AS level, count(*)::int AS groups FROM chat_conversations WHERE org_key IS NOT NULL GROUP BY 1`
+    );
+    return res.json({ autoGroups: await autoGroupLevels(), groupCounts: Object.fromEntries(counts.map((c) => [c.level.toUpperCase(), c.groups])) });
+  } catch (err) { return next(err); }
+});
+
+chatRouter.put("/admin/settings", async (req: AuthedRequest, res, next) => {
+  try {
+    requireAdmin(req);
+    const parsed = z.object({ autoGroups: z.array(z.enum(AUTO_GROUP_LEVELS)) }).safeParse(req.body);
+    if (!parsed.success) throw badRequest("Choose which automatic groups to keep");
+    const levels = [...new Set(parsed.data.autoGroups)];
+    await setStringSystemSetting(SYSTEM_SETTING_KEYS.chatAutoGroups, levels.join(","));
+    await query(
+      `INSERT INTO audit_log (actor_id, action, entity_type, entity_id, after_json) VALUES ($1, 'CHAT_AUTO_GROUPS_SET', 'CHAT_SETTINGS', $1, $2)`,
+      [req.user!.userId, JSON.stringify({ autoGroups: levels })]
+    );
+    const result = await syncChatOrgGroups();
+    return res.json({ ok: true, autoGroups: levels, result });
+  } catch (err) { return next(err); }
+});
 
 chatRouter.get("/admin/conversations", async (req: AuthedRequest, res, next) => {
   try {
@@ -499,7 +941,7 @@ chatRouter.post("/admin/conversations/:id/export", async (req: AuthedRequest, re
       [conv.id]
     );
     const messages = await query<any>(
-      `SELECT m.created_at, m.kind, m.body, m.deleted_at, COALESCE(u.full_name, u.email, 'Unknown') AS sender,
+      `SELECT m.created_at, m.kind, m.body, m.deleted_at, m.urgent, COALESCE(u.full_name, u.email, 'Unknown') AS sender,
               (SELECT string_agg(a.original_name, ', ') FROM chat_attachments a WHERE a.message_id = m.id) AS files
          FROM chat_messages m LEFT JOIN users u ON u.id = m.sender_id
         WHERE m.conversation_id = $1 ORDER BY m.created_at`,
@@ -516,9 +958,9 @@ chatRouter.post("/admin/conversations/:id/export", async (req: AuthedRequest, re
       `Conversation: ${conv.kind === "GROUP" ? `group "${conv.title}"` : "direct (1-to-1)"}, started ${ts(conv.created_at)}`,
       `People: ${people.map((p) => `${p.full_name || p.email}${p.left_at ? ` (left ${ts(p.left_at)})` : ""}`).join("; ")}`,
       `Exported ${ts(new Date().toISOString())} by ${req.user!.fullName || "an administrator"}. Reason: ${parsed.data.reason}`,
-      `Messages deleted by their sender are included and marked [deleted].`,
+      `Messages recalled by their sender are included and marked [recalled]; urgent messages are marked [URGENT].`,
       ``,
-      ...messages.map((m) => `[${ts(m.created_at)}] ${m.kind === "SYSTEM" ? "* " : `${m.sender}: `}${m.deleted_at ? "[deleted] " : ""}${m.body}${m.files ? ` [files: ${m.files}]` : ""}`)
+      ...messages.map((m) => `[${ts(m.created_at)}] ${m.kind === "SYSTEM" ? "* " : `${m.sender}: `}${m.urgent ? "[URGENT] " : ""}${m.deleted_at ? "[recalled] " : ""}${m.body}${m.files ? ` [files: ${m.files}]` : ""}`)
     ];
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="chat-transcript-${conv.id.slice(0, 8)}.txt"`);
@@ -579,4 +1021,11 @@ export function startChatUnreadEmailWorker() {
   const tick = () => runChatUnreadEmails().catch((err) => logger.warn("chat_unread_email_cycle_failed", { error: serializeError(err) }));
   setTimeout(tick, 90_000);
   setInterval(tick, 5 * 60_000);
+  // Urgent reminders: checked every minute (each fires 15 min apart).
+  const urgentTick = () => runChatUrgentReminders().catch((err) => logger.warn("chat_urgent_reminder_cycle_failed", { error: serializeError(err) }));
+  setInterval(urgentTick, 60_000);
+  // Automatic groups follow org changes (moves, new staff, leavers).
+  const orgTick = () => syncChatOrgGroups().catch((err) => logger.warn("chat_org_sync_failed", { error: serializeError(err) }));
+  setTimeout(orgTick, 120_000);
+  setInterval(orgTick, 10 * 60_000);
 }
