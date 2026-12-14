@@ -78,7 +78,7 @@ export async function ensureChatSchema() {
     )`);
   await query(`CREATE INDEX IF NOT EXISTS idx_chat_attachments_message ON chat_attachments (message_id)`);
 
-  // DingTalk-style additions (2026-12-14). Columns are only ever ADDED here
+  // Additions (2026-12-14): Columns are only ever ADDED here
   // (never ALTER COLUMN TYPE), and no views sit on these tables.
   // - reply_to_id: quote-reply.  urgent: a DING (push + email straight away,
   //   push again until read).  mentions / mention_all: @name / @Everyone,

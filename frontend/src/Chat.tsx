@@ -2,7 +2,7 @@
 // Polls for new messages (every 3 s in the open chat, 5 s for the list) while
 // the tab is visible. Admins also get "Chat records": a logged, reasoned
 // transcript export of one conversation - they never browse messages here.
-// DingTalk-style additions (2026-12-14): read receipts ("2 unread" / who has
+// Added 2026-12-14: read receipts ("2 unread" / who has
 // read), urgent messages (push + email now, reminders until read), replies,
 // @mentions, recall within 24 h, reactions, pinned chats, an org directory
 // with online dots, and automatic Division/Department/Section groups.
@@ -434,7 +434,7 @@ function ChatSettings() {
     <div className="ep-panel">
       <div className="ep-panel-head">
         <div className="ep-panel-title">Automatic group chats</div>
-        <div className="ep-panel-sub">Like DingTalk's department groups: every unit with at least two active people gets its own group chat. People are added and removed automatically when they join or leave the unit (checked every 10 minutes), and nobody can leave these groups by hand - they can mute them. Switching a level off turns its groups into ordinary groups and keeps their messages.</div>
+        <div className="ep-panel-sub">Every unit with at least two active people gets its own group chat. People are added and removed automatically when they join or leave the unit (checked every 10 minutes), and nobody can leave these groups by hand - they can mute them. Switching a level off turns its groups into ordinary groups and keeps their messages.</div>
       </div>
       <div className="ep-panel-body">
         {levels === null ? <div style={{ fontSize: 13, color: "var(--muted)" }}>Loading…</div> : (
