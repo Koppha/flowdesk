@@ -260,30 +260,13 @@ const ADVANCE_SUB_TYPES_STATIC = [
 ];
 
 
-const DEFAULT_RULES: WorkflowRule[] = [
-  {
-    id: "rule-high-value",
-    ruleName: "High Value Approval",
-    conditionField: "Amount",
-    conditionOperator: ">",
-    conditionValue: "20000",
-    additionalPositionTypeId: "pos-finance",
-    additionalPositionName: "Finance",
-    additionalAssignedUserId: null,
-    isActive: true
-  },
-  {
-    id: "rule-very-high-value",
-    ruleName: "Very High Value Approval",
-    conditionField: "Amount",
-    conditionOperator: ">",
-    conditionValue: "50000",
-    additionalPositionTypeId: "pos-ceo",
-    additionalPositionName: "CEO",
-    additionalAssignedUserId: null,
-    isActive: true
-  }
-];
+// A new workflow starts with no conditional rules. It used to be pre-filled
+// with "High Value Approval" (> M20,000 adds Finance) and "Very High Value
+// Approval" (> M50,000 adds the CEO), so every saved workflow carried them -
+// but real routing (resolveWorkflowChain) never applied them; they only
+// showed in the builder's preview. Removed at the business's request,
+// Dec 2026.
+const DEFAULT_RULES: WorkflowRule[] = [];
 
 const RULE_TARGET_ROLE_CODES = ["HOD", "MANAGER", "FINANCE", "CEO"];
 const RULE_TARGET_STAFF_ROLES = ["HOD", "MANAGER", "FINANCE", "CEO"];
