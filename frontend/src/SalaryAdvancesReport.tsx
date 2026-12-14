@@ -78,7 +78,10 @@ const STATUS_FILTERS: Array<{ value: string; label: string; match: (i: { deducti
   { value: "NOT_STARTED", label: "Deductions not started", match: (i) => i.deduction_status === "NOT_STARTED" },
   { value: "DEDUCTING", label: "Deducting", match: (i) => i.deduction_status === "DEDUCTING" },
   { value: "COMPLETED", label: "Deductions completed", match: (i) => i.deduction_status === "COMPLETED" },
-  { value: "PAID_IN_FULL", label: "Paid in full", match: (i) => i.deduction_status === "PAID_IN_FULL" }
+  { value: "PAID_IN_FULL", label: "Paid in full", match: (i) => i.deduction_status === "PAID_IN_FULL" },
+  // Only people who see every advance (Treasury, the HOD over Treasury, the
+  // CFO) get salary advances that aren't paid yet.
+  { value: "NOT_PAID", label: "Not paid yet (in approval / awaiting payment)", match: (i) => i.deduction_status === null }
 ];
 
 function monthLabel(ym: string | null | undefined) {

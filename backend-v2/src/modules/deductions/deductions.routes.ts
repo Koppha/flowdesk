@@ -1,4 +1,4 @@
-import { seesAllClearances } from "../../lib/financeListScope.js";
+import { seesAllClearances, seesAllAdvances } from "../../lib/financeListScope.js";
 import { Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -166,7 +166,11 @@ async function canRecordSalarySettlement(req: AuthedRequest) {
 salaryAdvancesReportRouter.get("/", async (req: AuthedRequest, res, next) => {
   try {
     await ensureSalaryAdvanceColumns();
-    const allowedDivisions = await financeListScope(req);
+    // "Advances: see every advance" (Treasury & Financial Accounting, the HOD
+    // over Treasury, the CFO) also sees salary advances still in approval or
+    // awaiting payment, every company; everyone else only paid ones.
+    const seesAll = await seesAllAdvances(req.user!.userId, req.user!.role);
+    const allowedDivisions = seesAll ? null : await financeListScope(req);
     const rows = await query<any>(
       `SELECT ar.id, ar.created_at, ar.submitted_at, ar.status::text AS status,
               ar.requested_total, ar.approved_total, ar.payback_months, ar.salary_month, ar.purpose,
@@ -184,8 +188,9 @@ salaryAdvancesReportRouter.get("/", async (req: AuthedRequest, res, next) => {
          LEFT JOIN divisions dv ON dv.id = u.division_id
         -- Only once paid out: requests still in approval / capture / payment
         -- (or rejected) aren't salary advances yet, so they don't show here.
-        WHERE ar.type = 'SALARY' AND ar.status = 'PAID'
-        ORDER BY coalesce(ar.submitted_at, ar.created_at) DESC`
+        WHERE ar.type = 'SALARY' AND (ar.status = 'PAID' OR ($1::boolean AND ar.status::text <> 'DRAFT'))
+        ORDER BY coalesce(ar.submitted_at, ar.created_at) DESC`,
+      [seesAll]
     );
     const thisMonth = maseruMonth(new Date());
     // Salary advances count as MNO's for scoping - MNO Treasury handles every company's (divisionScope.ts).
