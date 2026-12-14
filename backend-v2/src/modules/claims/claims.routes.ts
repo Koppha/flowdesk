@@ -1,3 +1,4 @@
+import { seesAllClearances } from "../../lib/financeListScope.js";
 import { Router } from "express";
 import { z } from "zod";
 import fs from "fs";
@@ -288,6 +289,8 @@ export function paybackReviewStep(chain: ChainStep[]): ChainStep {
 export async function canViewClaim(args: { role: string; sectionId?: string | null; status?: string; claimantId: string; userId: string; approvalChain?: ChainStep[] | null; workflowStepOrder?: number | null; managerChainIds?: string[]; delegatedManagerIds?: string[] | null }) {
   if (args.role === "ADMIN") return true;
   if (args.claimantId === args.userId) return true;
+  // "Clearances: see every clearance (view only)" - e.g. Treasury & Financial Accounting.
+  if (args.status !== "DRAFT" && (await seesAllClearances(args.userId, args.role))) return true;
 
   // Anyone in the workflow's resolved approval chain can view — but only
   // once the chain has actually reached them, same "reached, not future"

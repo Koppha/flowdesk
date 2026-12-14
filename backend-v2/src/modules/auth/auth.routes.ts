@@ -2363,7 +2363,7 @@ const FEATURE_KEYS = [
   "payments", "capture", "clearance_status_report",
   "accommodation", "hr_operations_review",
   "overtime_request", "overtime_claim", "treasury_processing", "payback_query",
-  "finance_lists_all_companies"
+  "finance_lists_all_companies", "clearances_view_all"
 ] as const;
 
 const FEATURE_DEFAULTS: Record<string, string[]> = {
@@ -2412,7 +2412,11 @@ const FEATURE_DEFAULTS: Record<string, string[]> = {
   payback_query:         ["ADMIN", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"],
   // Every company's rows on Deductions / Refundable / View Clearances /
   // Salary Advances report, not just the viewer's own (lib/financeListScope.ts).
-  finance_lists_all_companies: ["ADMIN"]
+  finance_lists_all_companies: ["ADMIN"],
+  // Every clearance, view only, as administrators see them: the Approval
+  // Inbox's view list, opening any clearance, and every company on View
+  // Clearances (Dec 2026: Treasury & Financial Accounting).
+  clearances_view_all: ["ADMIN", "Section: Treasury & Financial Accounting"]
 };
 
 // Permissions / workflow steps that name a group nobody is in (they reach

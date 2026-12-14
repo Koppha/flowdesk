@@ -177,7 +177,9 @@ export function isNonBlockingClaimStep(step: { action_type?: string | null }) {
 export function clearanceViewerGroups(company: string | null | undefined): string[] {
   return String(company || "").toUpperCase() === "SEFS"
     ? ["Department: Finance Operations"]
-    : ["Section: Human Resources Operations", "Section: Treasury & Financial Accounting", "Team: Treasury & Financial Accounting"];
+    // "Section: Treasury & Financial Accounting" is the current Treasury &
+    // Financial Accounting Section (lib/permissionGroups.ts).
+    : ["Section: Human Resources Operations", "Section: Treasury & Financial Accounting"];
 }
 export function withClearanceViewSteps(chain: ChainStep[], company: string | null | undefined): ChainStep[] {
   const existing = new Set(chain.filter((s) => s.action_type === "DEPT_REPORTS").map((s) => s.approval_group_name));

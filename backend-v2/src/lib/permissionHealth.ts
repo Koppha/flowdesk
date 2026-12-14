@@ -1,3 +1,4 @@
+import { RETIRED_SECTION_ALIAS_SQL } from "./permissionGroups.js";
 // Permissions and workflow steps that name a group nobody is in.
 //
 // Access in FlowDesk is granted to org groups by name ("Section: X",
@@ -31,6 +32,7 @@ const MEMBER_GROUPS_SQL = `
   UNION SELECT 'Section: ' || s.name FROM users u LEFT JOIN teams t ON t.id = u.team_id
           JOIN sections s ON s.id = COALESCE(u.section_id, t.section_id) WHERE u.is_active
   UNION SELECT 'Team: ' || t.name FROM users u JOIN teams t ON t.id = u.team_id WHERE u.is_active
+  UNION SELECT 'Section: ' || t.name FROM users u JOIN teams t ON t.id = u.team_id WHERE u.is_active AND ${RETIRED_SECTION_ALIAS_SQL("t.name")}
   UNION SELECT g.group_name FROM user_permission_groups g JOIN users u ON u.id = g.user_id WHERE u.is_active`;
 
 /** Org groups ("Prefix: Name") named by a permission or an active workflow step that no active user belongs to. */

@@ -1,3 +1,4 @@
+import { RETIRED_SECTION_ALIAS_SQL } from "./permissionGroups.js";
 import { query, withTransaction } from "./db.js";
 import { getDepartmentLeadership, getSectionLeadership } from "./departments.js";
 import { computeOrgManager } from "./reportingLineSync.js";
@@ -1013,7 +1014,8 @@ export async function resolveGroupMemberIds(groupName: string): Promise<string[]
       ? `SELECT DISTINCT u.id FROM users u
            LEFT JOIN teams t ON t.id = u.team_id
            LEFT JOIN sections s ON s.id = COALESCE(u.section_id, t.section_id)
-          WHERE s.name = $1 AND u.is_active = true AND u.role NOT IN ('MANAGER','HOD')
+          WHERE (s.name = $1 OR (t.name = $1 AND ${RETIRED_SECTION_ALIAS_SQL("$1::text")}))
+            AND u.is_active = true AND u.role NOT IN ('MANAGER','HOD')
           ORDER BY u.id`
       : `SELECT DISTINCT u.id FROM users u JOIN teams t ON t.id = u.team_id
           WHERE t.name = $1 AND u.is_active = true AND u.role NOT IN ('MANAGER','HOD')

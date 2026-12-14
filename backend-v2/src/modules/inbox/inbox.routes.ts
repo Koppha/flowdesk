@@ -1,3 +1,4 @@
+import { seesAllClearances } from "../../lib/financeListScope.js";
 import { Router } from "express";
 import { assigneeLabel, assigneeMatches } from "../custom-requests/change-collab.service.js";
 import { maintenanceInboxItems } from "../maintenance/maintenance.routes.js";
@@ -597,13 +598,16 @@ inboxRouter.get("/", async (req: AuthedRequest, res, next) => {
         });
       }
 
+      // "Clearances: see every clearance" (e.g. Treasury & Financial
+      // Accounting): every closed clearance, whatever groups its route names.
+      const seesAll = await seesAllClearances(req.user!.userId, req.user!.role);
       const claimRows = await query<any>(
         `SELECT c.id, c.status, c.claim_total, c.advance_amount, c.balance_amount, c.currency, c.kind AS claim_kind,
                 u.full_name AS claimant_name
            FROM clearance_claims c
            JOIN users u ON u.id = c.claimant_id
           WHERE c.status IN ('CLOSED','COMPLETED')
-            AND c.approval_chain IS NOT NULL
+            AND ($3::boolean OR (c.approval_chain IS NOT NULL
             AND EXISTS (
               SELECT 1 FROM jsonb_array_elements(c.approval_chain) s
               WHERE s->>'action_type' = 'DEPT_REPORTS'
@@ -612,9 +616,9 @@ inboxRouter.get("/", async (req: AuthedRequest, res, next) => {
                   OR (s->'approver_ids') ? $1
                   OR ((s->>'approval_mode') = 'ANY_ONE' AND (s->>'approval_group_name') = ANY($2::text[]))
                 )
-            )
+            )))
           ORDER BY c.created_at DESC`,
-        [req.user!.userId, groupsParam]
+        [req.user!.userId, groupsParam, seesAll]
       );
       for (const c of claimRows) {
         if (items.some((i: any) => i.id === c.id)) continue;

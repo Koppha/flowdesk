@@ -169,6 +169,22 @@ export async function deletePermissionGroup(name: string) {
   );
 }
 
+// The org structure as FlowDesk shows it is Division > Department > Section,
+// stored as users.department > sections > teams. A group named
+// "Section: X" means the stored section X - except when that stored section
+// is retired (inactive, nobody in it) and a current Section (team) of the
+// same name exists: then it means the people in that current Section.
+// Today: "Section: Treasury & Financial Accounting" - the retired section
+// became the Treasury & Financial Accounting Section under Finance
+// Operations, and permissions, workflow View steps and 470+ clearances
+// still name it that way (Dec 2026: Sello Matsepe's team couldn't see them).
+// A live section that shares a name with a team (e.g. Service Delivery) is
+// left alone.
+export const RETIRED_SECTION_ALIAS_SQL = (teamNameExpr: string) =>
+  `EXISTS (SELECT 1 FROM sections rs
+            WHERE lower(trim(rs.name)) = lower(trim(${teamNameExpr})) AND rs.active = false
+              AND NOT EXISTS (SELECT 1 FROM users ru WHERE ru.is_active AND ru.section_id = rs.id))`;
+
 export async function getUserGroups(userId: string): Promise<string[]> {
   await ensurePermissionGroupTables();
   const custom = await query<{ group_name: string }>(
@@ -193,6 +209,10 @@ export async function getUserGroups(userId: string): Promise<string[]> {
     if (u.department) dynamic.push(`Department: ${u.department}`);
     if (u.section_name) dynamic.push(`Section: ${u.section_name}`);
     if (u.team_name) dynamic.push(`Team: ${u.team_name}`);
+    if (u.team_name) {
+      const alias = (await query<{ ok: boolean }>(`SELECT ${RETIRED_SECTION_ALIAS_SQL("$1::text")} AS ok`, [u.team_name]))[0]?.ok;
+      if (alias) dynamic.push(`Section: ${u.team_name}`);
+    }
   }
   return Array.from(new Set([...custom.map((r) => r.group_name), ...dynamic]));
 }

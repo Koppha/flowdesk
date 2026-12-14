@@ -24,3 +24,12 @@ export async function financeListScope(req: AuthedRequest): Promise<string[] | n
   if (await hasFeatureAccess(userId, role, ALL_COMPANIES_FEATURE, ALL_COMPANIES_DEFAULTS)) return null;
   return getViewerDivisionScope(userId, false);
 }
+
+// Roles & Permissions row "Clearances: see every clearance (view only)":
+// every clearance, as administrators see them - the Approval Inbox's view
+// list, opening any clearance, and every company on View Clearances.
+export const CLEARANCES_VIEW_ALL_FEATURE = "clearances_view_all";
+export const CLEARANCES_VIEW_ALL_DEFAULTS = ["ADMIN", "Section: Treasury & Financial Accounting"];
+export function seesAllClearances(userId: string, role: string): Promise<boolean> {
+  return hasFeatureAccess(userId, role, CLEARANCES_VIEW_ALL_FEATURE, CLEARANCES_VIEW_ALL_DEFAULTS).catch(() => false);
+}

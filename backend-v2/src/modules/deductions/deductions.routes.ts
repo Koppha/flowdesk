@@ -1,3 +1,4 @@
+import { seesAllClearances } from "../../lib/financeListScope.js";
 import { Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -412,7 +413,8 @@ const UNCLEARED_ADVANCES_QUERY = `
 
 viewClearancesRouter.get("/", async (req: AuthedRequest, res, next) => {
   try {
-    const allowedDivisions = await financeListScope(req);
+    // "Clearances: see every clearance" sees every company here too.
+    const allowedDivisions = (await seesAllClearances(req.user!.userId, req.user!.role)) ? null : await financeListScope(req);
     const claims = await query<DeductionRow & { status: string }>(`${ALL_CLEARANCES_QUERY} ORDER BY c.updated_at DESC`);
     const uncleared = await query<DeductionRow & { status: string }>(UNCLEARED_ADVANCES_QUERY);
     // Uncleared advances first: they're the ones needing chasing.
