@@ -22,6 +22,8 @@ import type { Response } from "express";
 import { z } from "zod";
 import { env } from "../../config/env.js";
 import { query } from "../../lib/db.js";
+import { verifyToken } from "../../lib/auth.js";
+import { isUnclearedSql } from "../../lib/clearanceDue.js";
 import { logger } from "../../lib/logger.js";
 import { getPendingGroup } from "../../lib/workflowEngine.js";
 import { formatRequestNumber } from "../../lib/pdf/pdfHelpers.js";
@@ -109,7 +111,28 @@ Salary advances and loans: requested for yourself only, with an amount, the sala
 
 Approval Inbox: everything waiting for your action (approve, countersign, reject, roll back with a comment). "View" items are for information only. Managers can delegate approvals while away (Manager Delegations). Approvers also get emails with action links.
 
-Other modules: Overtime (request and claim overtime), Standby and Call-Outs, Custom Processes (BRS - business requirement specifications written by several departments and routed for approval; Change Requests; Computer Requests; Attendance Register), Contracts (Vendor, Service, and Employee Contracts for interns and temporary staff, managed by HR), IT Provisioning, Sign a Document, and the FlowDesk mobile app.
+Getting around: the left menu lists the pages the person can use (only processes that are switched on, and only pages their role or permissions allow). The search box finds references, people, requests and pages. The header has the AI Assistant, light/dark mode, the bell (number of items in the Approval Inbox), the Chat button (unread messages; it pulses red while an urgent message is unread) and Logout. People are asked to add a phone number to their profile so FlowDesk can reach them.
+
+Sign a Document (menu: Sign a Document):
+- Quick Sign: sign a PDF yourself - upload it, place your signature where it belongs (FlowDesk suggests the spot), and download the signed copy. Several PDFs can be done one after another.
+- Request Signature (multi-signer): upload a PDF, give it a title and choose the signers in order. Each signer gets it in their turn (email, push and the Approval Inbox); when everyone has signed it is completed. With no signers on the route, the sender (and anyone they shared it with) signs and the sender presses Finish.
+- Signing: draw or upload a signature (a saved one is reused; typed signatures are no longer accepted). Signers can also add text (Fill with AI can suggest it), tick boxes, and take back their last text or tick. Someone signing under another person's authority picks whose authority and the notation (a.i. or p.p.). A signer can reject with a reason, which stops the route. The sender or an administrator can delete a document.
+- Your signature requests lists documents sent and waiting; Documents you've signed lists what you signed. Sign a Document > My documents has Signed by me, Sent for signing and My performance. A shared link (ending ?signDoc=...) or "Open it" with a pasted link or ID opens a document. Every signed document carries a verification code that anyone can check on FlowDesk's verify page.
+- For "what do I need to sign", "who hasn't signed my document", "where is my document" use the signatures lookup, then get_signature_document for one document's signers.
+
+Chat (menu or header: Chat, when switched on): private one-to-one and group chats with colleagues; only the people in a chat can read it (an administrator can export one conversation only for an HR or legal case, with a recorded reason).
+- Files: up to 5 per message, 25 MB each. Your messages show "Read"/"Unread" (one-to-one) or "N unread"/"All read" (groups) - click it to see who has and hasn't read it.
+- Urgent: the bell button next to the message box. Everyone else in the chat gets a push and an email straight away, even if they muted it, then a reminder every 15 minutes (up to 3) until they open the chat. At most 10 urgent messages an hour.
+- Reply to a message (quotes it), @mention people in groups (@Everyone for all; mentions reach people who muted the chat), recall your own message within 24 hours, react with an emoji, pin a chat to the top, mute a chat.
+- Directory tab: everyone by Company, Division, Department and Section, with a green dot for who is online; click a person to chat. Automatic group chats for each Division, Department or Section exist when an administrator switches them on; people join and leave them as they move in the organisation and can mute but not leave them.
+
+Maintenance (when switched on): report a problem at a site (category, description, photos); the Admin Office assigns it to a worker and it is tracked to completion. Overtime: request overtime, then claim the hours worked. Standby and Call-Out: standby assignments and call-out claims. Custom Processes: Change Requests (submitted from draft; approvers can reject or roll back to draft with a comment), Computer Requests (IT provisions the computer), Attendance Register and BRS Approval; BRS Studio is where business requirement specifications are written by several departments and routed for approval. Contracts: Vendor, Service (customer telecom plans) and Employee Contracts (interns and temporary staff, managed by HR). IT Provisioning: IT's queue for computers and inventory.
+
+Managers: My Team shows the people who report to them, their open requests and recent activity; Manager Delegations lets them hand approvals to someone while away.
+
+Administrators: Users, Roles & Permissions, Organisation (Org Structure, Reporting Lines, Leadership), Approval Workflow Builder, Travel Setup (travel types and rates, Apply for Other), Process (switch each process on or off), Settings (General, PDF Designer, Mobile App, AI Assistant, Menu) and Reports.
+
+FlowDesk Mobile: the phone app (Get the App page). After the first sign-in it unlocks with Face ID, fingerprint or the phone passcode while the session is still valid; once the session expires the person signs in again with username and password. It sends push notifications for approvals, chat and reminders. Two-step sign-in (an authenticator app, or approving on FlowDesk Mobile) applies when an administrator has switched it on.
 
 Reporting lines: each person's manager comes from Organisation Structure automatically (their Section, then Department, then Division leadership); HR or an admin can set a different manager by hand. Approval workflows route "Manager" steps to that person.
 
@@ -131,13 +154,18 @@ Administration (administrators only): user accounts are managed under User Manag
 const SERVICE_CONTRACTS_GUIDE = `Service Contracts (telecom plans for individual customers and companies - Fibre, LTE, ADSL, Mobile Postpaid, Hybrid, Leased Lines, PABX) has its own tool, service_contracts, for counts, what's expiring in the next 30 days, and finding a specific contract by name/account/contract number - only for people with access.`;
 const IT_INVENTORY_GUIDE = `IT inventory (computers - laptops and desktops - held by IT: in stock, assigned to someone, in repair, disposed) is kept under IT Provisioning > Inventory, and the it_inventory tool reads it: counts by status and type, what is in stock right now, and finding a device by asset number, serial number, model or the person it is assigned to. The same tool returns where Computer Requests stand in provisioning (awaiting provisioning, in progress, ready for collection, completed). "Available" means IN_STOCK.`;
 const NO_IT_INVENTORY_GUIDE = `Computers in stock: use computer_stock for how many laptops/desktops IT has available right now (counts only - device details and who has which computer are for the IT provisioning team). When there are none, say so plainly and add that they can still submit a Computer Request under Custom Processes > Computer Request - IT will source one, so it may take longer. Never say FlowDesk has no inventory.`;
+const TEAM_GUIDE = `This person leads a team (they see My Team in FlowDesk). For how their team uses FlowDesk - who requested what, who hasn't cleared, who is overdue, who hasn't used FlowDesk, what is waiting on whom - use team_usage (default last 30 days; say the period). Lead with the team totals and the names that need attention (overdue clearances, approvals waiting a long time, nobody active), then offer the per-person detail or a chart. It never includes salary advances or loans - if asked, say those are private to each employee and handled by HR and Finance. "No activity" only means nothing was done in FlowDesk in the period - FlowDesk doesn't record website sign-ins, only FlowDesk Mobile ones - so don't call someone inactive at work.`;
+const NO_TEAM_GUIDE = `This person has no team in FlowDesk (My Team is for managers, HODs, EXCO and the CEO). If they ask how their team or colleagues use FlowDesk, say that's for their manager, and help with their own items instead.`;
 const NO_FINANCE_GUIDE = `This person has no access to FlowDesk's finance pages, finance queues or finance reports. Their own advances, clearances, paybacks and refunds are fine to discuss. If they ask about finance reports, finance queues or other people's money figures, say only that those are for Finance staff and they can ask Finance or their manager - don't name, list or describe the reports.`;
 
-export type AssistantAccess = { finance: boolean; reports: boolean; admin: boolean; serviceContracts: boolean; itInventory: boolean };
+export type AssistantAccess = { finance: boolean; reports: boolean; admin: boolean; serviceContracts: boolean; itInventory: boolean; team: boolean };
 // Lookups that need one of those accesses; every other lookup is for everyone.
 const RESTRICTED_TOOLS: Record<string, keyof AssistantAccess> = {
-  finance_queue: "finance", run_report: "reports", get_user_and_app_stats: "admin", process_usage: "admin", service_contracts: "serviceContracts", it_inventory: "itInventory"
+  finance_queue: "finance", run_report: "reports", get_user_and_app_stats: "admin", process_usage: "admin", service_contracts: "serviceContracts", it_inventory: "itInventory",
+  team_usage: "team"
 };
+// Who has a team in FlowDesk: the roles that see the My Team page.
+export const TEAM_ROLES = ["MANAGER", "HOD", "EXCO", "CEO", "ADMIN"];
 const toolAllowed = (name: string, a: AssistantAccess) => !RESTRICTED_TOOLS[name] || a[RESTRICTED_TOOLS[name]];
 
 function accessGuide(a: AssistantAccess) {
@@ -148,6 +176,7 @@ function accessGuide(a: AssistantAccess) {
   if (a.admin) parts.push(ADMIN_GUIDE);
   if (a.serviceContracts) parts.push(SERVICE_CONTRACTS_GUIDE);
   parts.push(a.itInventory ? IT_INVENTORY_GUIDE : NO_IT_INVENTORY_GUIDE);
+  parts.push(a.team ? TEAM_GUIDE : NO_TEAM_GUIDE);
   return parts.join("\n\n");
 }
 
@@ -184,7 +213,8 @@ export async function assistantAccess(userId: string, role: string, token: strin
     reports: treasury || allAdvances || clearanceStatus,
     admin: role === "ADMIN",
     serviceContracts,
-    itInventory
+    itInventory,
+    team: TEAM_ROLES.includes(role)
   };
   if (!unsure) accessCache.set(userId, { at: Date.now(), access });
   return access;
@@ -325,6 +355,24 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
     eager_input_streaming: true
   },
   {
+    name: "team_usage",
+    description: "For managers, HODs, EXCO and the CEO: how the people on their team use FlowDesk over a period - their My Team people plus, unless direct_only, everyone who reports to those people. Per person: travel advances requested, travel advances not cleared now and overdue now, clearances and trip claims submitted, overtime and standby/call-out claims, custom-process requests (change requests, computer requests...), BRS documents, maintenance problems reported, documents sent for signing and signed, approvals they gave, items waiting for their approval right now, FlowDesk Mobile last sign-in and last activity. Plus team totals and who did nothing in FlowDesk in the period. Salary advances and loans are never included (private to the employee). days: the period, default 30. Leave manager out for the person's own team; manager is only for administrators asking about someone else's team. Use for 'how is my team using FlowDesk', 'who on my team hasn't cleared', 'who hasn't used the system', 'what is waiting on my team'.",
+    input_schema: {
+      type: "object",
+      properties: { days: { type: "integer" }, manager: str, direct_only: { type: "boolean" } },
+      additionalProperties: false
+    },
+    strict: true,
+    eager_input_streaming: true
+  },
+  {
+    name: "get_signature_document",
+    description: "One Sign a Document document the person can see (sent by them, waiting for their signature, or on its route): who sent it, its status, each signer in order with whether they have signed (and when), rejected, or not yet, whose turn it is and since when, and its verification code. document: the document's id from the signatures list, or words from its title. If several documents match, it returns them to choose from.",
+    input_schema: { type: "object", properties: { document: str }, required: ["document"], additionalProperties: false },
+    strict: true,
+    eager_input_streaming: true
+  },
+  {
     name: "list_active_processes",
     description: "Which FlowDesk processes are switched on (travel advances, salary advances, loans, overtime, standby, maintenance, Sign a Document, contracts, ...) and the custom processes the person can use (Change Request, Computer Request, Attendance Register, BRS Approval, ...), with a short description of each. Use for 'what processes are there', 'what can I request', 'is X switched on'.",
     input_schema: { type: "object", properties: {}, additionalProperties: false },
@@ -449,7 +497,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
 // it caches (at most 16 variants).
 const toolsCache = new Map<string, Anthropic.Beta.BetaTool[]>();
 function toolsFor(a: AssistantAccess): Anthropic.Beta.BetaTool[] {
-  const key = [a.finance, a.reports, a.admin, a.serviceContracts, a.itInventory].map(Number).join("");
+  const key = [a.finance, a.reports, a.admin, a.serviceContracts, a.itInventory, a.team].map(Number).join("");
   let tools = toolsCache.get(key);
   if (!tools) {
     tools = TOOLS.filter((t) => toolAllowed(t.name, a));
@@ -469,6 +517,8 @@ const TOOL_LABEL: Record<string, string> = {
   run_report: "Running the report",
   get_user_and_app_stats: "Checking users and mobile app usage",
   process_usage: "Checking how each process is used",
+  team_usage: "Checking how your team uses FlowDesk",
+  get_signature_document: "Opening the document",
   show_chart: "Drawing a chart",
   list_active_processes: "Checking which processes are on",
   list_my_requests: "Looking up your requests",
@@ -807,6 +857,196 @@ async function processUsage(token: string) {
       WHERE t.is_active = true AND t.is_internal IS NOT TRUE GROUP BY t.name ORDER BY t.name`
   ).catch(() => []);
   return [...builtIn, ...custom.map((c) => ({ process: `${c.name} (custom process)`, switched_on: c.is_on === true, total: c.total, last_30_days: c.last_30_days, last_created: day(c.last) }))];
+}
+
+// ── Team usage (managers) ───────────────────────────────────────────────
+// The team is the My Team page's list (reporting lines, else the Section /
+// Department fallbacks), plus - unless direct_only - everyone reporting to
+// those people through active reporting lines. Salary advances and loans
+// are left out on purpose: they are private to the employee.
+const TeamUsageInput = z.object({
+  days: z.number().int().min(1).max(366).optional(),
+  manager: z.string().optional(),
+  direct_only: z.boolean().optional()
+}).strict();
+const MAX_TEAM = 400;
+
+function whoIsAsking(token: string): { userId: string; role: string } | null {
+  try {
+    const p = verifyToken(token.replace(/^Bearer\s+/i, ""));
+    return { userId: p.userId, role: String(p.role) };
+  } catch { return null; }
+}
+
+async function teamUsage(token: string, input: z.infer<typeof TeamUsageInput>) {
+  const me = whoIsAsking(token);
+  if (!me) return { error: "Couldn't tell who is asking." };
+  if (!TEAM_ROLES.includes(me.role)) return { error: "Team usage is for managers, HODs, EXCO and the CEO (the people who see My Team)." };
+  const days = input.days ?? 30;
+
+  // Whose team: their own, or (administrators only) a named manager's.
+  let lead = { id: me.userId, name: "you" };
+  let direct: string[] = [];
+  // Models often fill "manager" with the asker's own name or "me" - that's
+  // simply their own team.
+  const asked = (input.manager || "").trim().toLowerCase();
+  const myName = String((await query<{ full_name: string | null }>(`SELECT full_name FROM users WHERE id = $1`, [me.userId]))[0]?.full_name || "").toLowerCase();
+  const meantSelf = !asked || ["me", "my", "my team", "myself", "mine", "self", "i", "you"].includes(asked) || (!!myName && (myName === asked || myName.split(/\s+/).every((w) => asked.includes(w))));
+  if (!meantSelf) {
+    if (me.role !== "ADMIN") return { error: "Only administrators can look at someone else's team - this person can see their own team (leave manager out)." };
+    const words = (input.manager || "").trim().split(/\s+/).filter(Boolean).slice(0, 5);
+    const found = await query<{ id: string; full_name: string }>(
+      `SELECT id, full_name FROM users WHERE is_active = true AND ${words.map((_, i) => `full_name ILIKE $${i + 1}`).join(" AND ")} ORDER BY full_name LIMIT 6`,
+      words.map((w) => `%${w}%`)
+    );
+    if (!found.length) return { error: `No active person matches "${input.manager}".` };
+    if (found.length > 1) return { choose_one: found.map((f) => f.full_name), note: "Several people match - ask which one." };
+    lead = { id: found[0].id, name: found[0].full_name };
+    direct = (await query<{ employee_id: string }>(
+      `SELECT rl.employee_id FROM reporting_lines rl JOIN users u ON u.id = rl.employee_id AND u.is_active
+        WHERE rl.manager_id = $1 AND rl.is_active = true`, [lead.id])).map((r) => r.employee_id);
+  } else {
+    const r = await api(token, "GET", "/reporting-lines/my-team");
+    if (r.status !== 200) return apiError(r);
+    direct = (Array.isArray(r.data?.members) ? r.data.members : []).filter((m: any) => m.is_active !== false).map((m: any) => m.id);
+  }
+  if (!direct.length) return { team: { lead: lead.name, people: 0 }, note: "Nobody reports to them in FlowDesk (My Team is empty). HR or an administrator sets reporting lines under Organisation > Reporting Lines." };
+
+  // Indirect reports: down the reporting lines from the direct team.
+  const everyone = input.direct_only ? direct : (await query<{ id: string }>(
+    `WITH RECURSIVE t(id, depth) AS (
+       SELECT unnest($1::uuid[]), 0
+       UNION
+       SELECT rl.employee_id, t.depth + 1 FROM reporting_lines rl JOIN t ON rl.manager_id = t.id
+        WHERE rl.is_active = true AND t.depth < 6
+     )
+     SELECT DISTINCT t.id FROM t JOIN users u ON u.id = t.id AND u.is_active WHERE t.id <> $2::uuid LIMIT ${MAX_TEAM}`,
+    [direct, lead.id]
+  )).map((r) => r.id);
+  const directSet = new Set(direct);
+
+  const rows = await query<any>(
+    `WITH m AS (SELECT unnest($1::uuid[]) AS id), p AS (SELECT now() - make_interval(days => $2) AS since)
+     SELECT u.id, u.full_name, u.title, u.role::text AS role,
+            (SELECT mu.full_name FROM reporting_lines rl JOIN users mu ON mu.id = rl.manager_id WHERE rl.employee_id = u.id AND rl.is_active LIMIT 1) AS reports_to,
+            (SELECT count(*) FROM advance_requests ar, p WHERE ar.requester_id = u.id AND ar.type NOT IN ('SALARY','LOAN') AND ar.status <> 'DRAFT' AND ar.created_at > p.since)::int AS travel_advances,
+            (SELECT count(*) FROM advance_requests ar WHERE ar.requester_id = u.id AND ar.type NOT IN ('SALARY','LOAN') AND ar.status NOT IN ('REJECTED','CANCELLED','DRAFT')
+                AND NOT EXISTS (SELECT 1 FROM clearance_claims cc WHERE cc.linked_advance_id = ar.id AND cc.status NOT IN ('DRAFT','REJECTED','CANCELLED')))::int AS not_cleared_now,
+            (SELECT count(*) FROM advance_requests ar CROSS JOIN advance_recovery_settings ars WHERE ar.requester_id = u.id AND ar.type NOT IN ('SALARY','LOAN')
+                AND ar.not_cleared_confirmed_at IS NULL AND ${isUnclearedSql("ar")})::int AS overdue_now,
+            (SELECT count(*) FROM clearance_claims cc, p WHERE cc.claimant_id = u.id AND cc.kind <> 'CLAIM' AND cc.status <> 'DRAFT' AND cc.submitted_at > p.since)::int AS clearances,
+            (SELECT count(*) FROM clearance_claims cc, p WHERE cc.claimant_id = u.id AND cc.kind = 'CLAIM' AND cc.status <> 'DRAFT' AND cc.submitted_at > p.since)::int AS trip_claims,
+            ((SELECT count(*) FROM overtime_requests o, p WHERE o.employee_id = u.id AND o.created_at > p.since) + (SELECT count(*) FROM overtime_claims o, p WHERE o.employee_id = u.id AND o.created_at > p.since))::int AS overtime,
+            ((SELECT count(*) FROM standby_claims o, p WHERE o.employee_id = u.id AND o.created_at > p.since) + (SELECT count(*) FROM standby_callout_claims o, p WHERE o.employee_id = u.id AND o.created_at > p.since))::int AS standby_and_callouts,
+            (SELECT count(*) FROM custom_request_submissions c, p WHERE c.requester_id = u.id AND c.created_at > p.since)::int AS custom_requests,
+            (SELECT count(*) FROM brs_documents b, p WHERE b.requester_id = u.id AND b.created_at > p.since)::int AS brs_documents,
+            (SELECT count(*) FROM maintenance_requests mr, p WHERE mr.requester_id = u.id AND mr.created_at > p.since)::int AS maintenance_reported,
+            (SELECT count(*) FROM signable_documents d, p WHERE d.created_by_id = u.id AND d.status <> 'DELETED' AND d.created_at > p.since)::int AS documents_sent,
+            ((SELECT count(DISTINCT sp.document_id) FROM document_signature_placements sp, p WHERE sp.signer_id = u.id AND sp.signed_at > p.since)
+              + (SELECT count(*) FROM document_signatures ds, p WHERE ds.signer_id = u.id AND ds.signed_at > p.since))::int AS documents_signed,
+            ((SELECT count(*) FROM advance_requests ar, p, jsonb_array_elements(COALESCE(ar.approval_chain::jsonb, '[]'::jsonb)) e
+                WHERE e->>'approver_id' = u.id::text AND (e->>'approved')::boolean IS TRUE AND (e->>'approved_at')::timestamptz > p.since)
+              + (SELECT count(*) FROM clearance_claims cc, p, jsonb_array_elements(COALESCE(cc.approval_chain::jsonb, '[]'::jsonb)) e
+                WHERE e->>'approver_id' = u.id::text AND (e->>'approved')::boolean IS TRUE AND (e->>'approved_at')::timestamptz > p.since))::int AS approvals_given,
+            ((SELECT count(*) FROM advance_requests ar WHERE ar.status::text IN ('SUBMITTED','COUNTERSIGNED','HR_OFFICER','APPROVED') AND ar.workflow_step_order IS NOT NULL
+                AND COALESCE(ar.approval_chain::jsonb -> ar.workflow_step_order -> 'approver_ids', '[]'::jsonb) ? u.id::text)
+              + (SELECT count(*) FROM clearance_claims cc WHERE cc.status::text NOT IN ('DRAFT','REJECTED','COMPLETED','CLOSED','SETTLED','CANCELLED') AND cc.workflow_step_order IS NOT NULL
+                AND COALESCE(cc.approval_chain::jsonb -> cc.workflow_step_order -> 'approver_ids', '[]'::jsonb) ? u.id::text)
+              + (SELECT count(*) FROM signable_documents d WHERE d.status = 'OPEN' AND jsonb_array_length(d.approval_chain) > d.current_step_order
+                AND (d.approval_chain -> d.current_step_order ->> 'approver_id') = u.id::text))::int AS waiting_for_them_now,
+            (SELECT max(e.created_at) FROM mobile_app_events e WHERE e.user_id = u.id AND e.event_type = 'LOGIN')::text AS mobile_last_sign_in,
+            GREATEST(
+              (SELECT max(created_at) FROM advance_requests WHERE requester_id = u.id AND type NOT IN ('SALARY','LOAN')),
+              (SELECT max(updated_at) FROM clearance_claims WHERE claimant_id = u.id AND status <> 'DRAFT'),
+              (SELECT max(created_at) FROM custom_request_submissions WHERE requester_id = u.id),
+              (SELECT max(created_at) FROM overtime_requests WHERE employee_id = u.id),
+              (SELECT max(created_at) FROM maintenance_requests WHERE requester_id = u.id),
+              (SELECT max(created_at) FROM signable_documents WHERE created_by_id = u.id),
+              (SELECT max(signed_at) FROM document_signature_placements WHERE signer_id = u.id),
+              (SELECT max(created_at) FROM audit_log WHERE actor_id = u.id),
+              (SELECT max(created_at) FROM mobile_app_events WHERE user_id = u.id),
+              (SELECT max(last_seen_at) FROM chat_presence WHERE user_id = u.id)
+            )::text AS last_activity
+       FROM m JOIN users u ON u.id = m.id
+      ORDER BY u.full_name`,
+    [everyone, days]
+  );
+  const ACTIVITY = ["travel_advances", "clearances", "trip_claims", "overtime", "standby_and_callouts", "custom_requests", "brs_documents", "maintenance_reported", "documents_sent", "documents_signed", "approvals_given"];
+  const people = rows.map((r) => {
+    const activeInPeriod = ACTIVITY.some((k) => r[k] > 0) || (!!r.last_activity && Date.now() - new Date(r.last_activity).getTime() < days * 86_400_000);
+    const item: Record<string, unknown> = { name: r.full_name, title: r.title, ...(directSet.has(r.id) ? {} : { reports_to: r.reports_to || null }) };
+    for (const k of ["travel_advances", "not_cleared_now", "overdue_now", "clearances", "trip_claims", "overtime", "standby_and_callouts", "custom_requests", "brs_documents", "maintenance_reported", "documents_sent", "documents_signed", "approvals_given", "waiting_for_them_now"]) {
+      if (r[k] > 0) item[k] = r[k];
+    }
+    item.last_activity = day(r.last_activity);
+    if (r.mobile_last_sign_in) item.mobile_last_sign_in = day(r.mobile_last_sign_in);
+    if (!activeInPeriod) item.no_activity_in_period = true;
+    return item;
+  });
+  const sum = (k: string) => rows.reduce((t, r) => t + (Number(r[k]) || 0), 0);
+  const attention = (k: string) => rows.filter((r) => r[k] > 0).sort((a, b) => b[k] - a[k]).map((r) => `${r.full_name} (${r[k]})`);
+  return {
+    team: { lead: lead.name, period: `last ${days} days`, people: rows.length, direct_reports: direct.length, ...(rows.length >= MAX_TEAM ? { note: `Only the first ${MAX_TEAM} people are included.` } : {}) },
+    totals: {
+      people_with_activity: people.filter((p) => !p.no_activity_in_period).length,
+      people_with_no_activity: people.filter((p) => p.no_activity_in_period).length,
+      travel_advances_requested: sum("travel_advances"), travel_advances_not_cleared_now: sum("not_cleared_now"), overdue_clearances_now: sum("overdue_now"),
+      clearances_submitted: sum("clearances"), trip_claims: sum("trip_claims"), overtime: sum("overtime"), standby_and_callouts: sum("standby_and_callouts"),
+      custom_requests: sum("custom_requests"), brs_documents: sum("brs_documents"), maintenance_reported: sum("maintenance_reported"),
+      documents_sent_for_signing: sum("documents_sent"), documents_signed: sum("documents_signed"), approvals_given: sum("approvals_given"),
+      waiting_for_their_approval_now: sum("waiting_for_them_now")
+    },
+    needs_attention: {
+      overdue_clearances: attention("overdue_now"),
+      waiting_for_their_approval: attention("waiting_for_them_now"),
+      no_activity_in_period: people.filter((p) => p.no_activity_in_period).map((p) => p.name)
+    },
+    people: people.slice(0, 80),
+    ...(people.length > 80 ? { people_note: `Showing 80 of ${people.length} people; totals cover everyone.` } : {}),
+    note: "Salary advances and loans are not included. Website sign-ins aren't recorded, so 'no activity' only means nothing was done in FlowDesk in the period."
+  };
+}
+
+// ── Sign a Document: one document ──────────────────────────────────────
+const SignatureDocInput = z.object({ document: z.string().min(1) }).strict();
+async function signatureDocument(token: string, input: z.infer<typeof SignatureDocInput>) {
+  const list = await api(token, "GET", "/signatures/documents/mine");
+  if (list.status !== 200) return apiError(list);
+  const docs = rowsOf(list.data);
+  const q = input.document.trim().toLowerCase();
+  let match = docs.filter((d) => String(d.id) === input.document.trim());
+  if (!match.length) {
+    const words = q.split(/\s+/).filter(Boolean);
+    match = docs.filter((d) => words.every((w) => String(d.title || "").toLowerCase().includes(w)));
+  }
+  if (!match.length) return { error: `No document you can see matches "${input.document}".`, your_documents: docs.slice(0, 10).map((d) => clip(d.title, 100)) };
+  if (match.length > 1) return { choose_one: match.slice(0, 10).map((d) => ({ id: d.id, title: clip(d.title, 100), sent_by: d.created_by_name, status: d.status, updated: day(d.updated_at) })), note: "Several documents match - ask which one." };
+  const r = await api(token, "GET", `/signatures/documents/${match[0].id}`);
+  if (r.status !== 200) return apiError(r);
+  const d = r.data;
+  const chain: any[] = Array.isArray(d.approvalChain) ? d.approvalChain : [];
+  const STATUS: Record<string, string> = { OPEN: "being signed", COMPLETED: "completed - everyone has signed", REJECTED: "rejected - its route has stopped", DELETED: "deleted" };
+  const current = d.status === "OPEN" ? chain[d.currentStepOrder] : null;
+  const previousAt = d.currentStepOrder > 0 ? chain[d.currentStepOrder - 1]?.actedAt : null;
+  return {
+    title: d.title,
+    sent_by: match[0].created_by_name || null,
+    sent: day(d.createdAt),
+    status: STATUS[d.status] || d.status,
+    ...(current ? { waiting_for: current.approverName, waiting_since: day(previousAt || d.createdAt), your_turn: d.isMyTurn === true } : {}),
+    signers: chain.map((s, i) => ({
+      order: i + 1, name: s.approverName,
+      status: s.status === "SIGNED" ? "signed" : s.status === "REJECTED" ? "rejected" : d.status === "OPEN" && i === d.currentStepOrder ? "their turn now" : "not yet",
+      ...(s.actedAt ? { when: day(s.actedAt) } : {}),
+      ...(s.comment ? { comment: clip(s.comment, 200) } : {})
+    })),
+    ...(chain.length === 0 ? { note: "No signing route - the sender and anyone they shared it with sign it, and the sender finishes it." } : {}),
+    signatures_placed: (Array.isArray(d.placements) ? d.placements : []).filter((p: any) => p.signedAt).length,
+    ...(d.closedAt ? { closed: day(d.closedAt), closed_by: d.closedByName || null } : {}),
+    verification_code: d.verificationCode,
+    open_link: `${env.APP_URL.replace(/\/$/, "")}/?signDoc=${d.id}`,
+    where: "Sign a Document > My documents"
+  };
 }
 
 async function listMyRequests(token: string, proc: (typeof PROCESSES)[number], requestType?: string) {
@@ -1283,6 +1523,18 @@ export async function runTool(name: string, rawInput: unknown, token: string, dr
     case "process_usage": {
       if (!NoInput.safeParse(rawInput ?? {}).success) return fail("This tool takes no input.");
       return ok({ processes: await processUsage(token), note: "Counts every request ever created (drafts included), company-wide. switched_on false = the process is switched off in FlowDesk, so nobody can use it - say so rather than calling it unused." });
+    }
+    case "team_usage": {
+      const p = TeamUsageInput.safeParse(rawInput ?? {});
+      if (!p.success) return fail(p.error.issues[0]?.message || "Check the input");
+      const out = await teamUsage(token, p.data);
+      return (out as any).error ? { content: JSON.stringify(out), isError: true } : ok(out);
+    }
+    case "get_signature_document": {
+      const p = SignatureDocInput.safeParse(rawInput ?? {});
+      if (!p.success) return fail("Say which document (its title or id).");
+      const out = await signatureDocument(token, p.data);
+      return (out as any).error ? { content: JSON.stringify(out), isError: true } : ok(out);
     }
     case "list_active_processes": {
       if (!NoInput.safeParse(rawInput ?? {}).success) return fail("This tool takes no input.");
