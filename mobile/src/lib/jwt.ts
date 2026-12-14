@@ -40,3 +40,18 @@ export function decodeUserFromToken(token: string): FlowDeskUser | null {
     return null;
   }
 }
+
+// True when the token's own expiry (exp claim) has passed, or is within
+// skewSeconds of passing, or can't be read. An expired session must go back
+// to the username/password sign-in - a biometric unlock only reopens a
+// session that is still valid, it never renews one.
+export function isTokenExpired(token: string, skewSeconds = 60): boolean {
+  try {
+    const p = JSON.parse(base64UrlDecode(token.split(".")[1]));
+    const exp = Number(p.exp);
+    if (!Number.isFinite(exp) || exp <= 0) return false;
+    return exp * 1000 - skewSeconds * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}

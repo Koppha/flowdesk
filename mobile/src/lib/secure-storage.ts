@@ -21,3 +21,23 @@ export async function setToken(token: string): Promise<void> {
 export async function clearToken(): Promise<void> {
   await SecureStore.deleteItemAsync(TOKEN_KEY);
 }
+
+// The last username that signed in on this phone, so the sign-in screen
+// shown after a session expires is pre-filled (never the password).
+const USERNAME_KEY = "flowdesk.lastUsername";
+
+export async function getLastUsername(): Promise<string> {
+  try {
+    return (await SecureStore.getItemAsync(USERNAME_KEY)) || "";
+  } catch {
+    return "";
+  }
+}
+
+export async function setLastUsername(username: string): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(USERNAME_KEY, username);
+  } catch {
+    // Not critical - the user just types it.
+  }
+}

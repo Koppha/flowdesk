@@ -4,8 +4,11 @@ import { useAuth } from "@/context/auth-context";
 import { colors, radii, spacing } from "@/theme";
 
 export default function LoginScreen() {
-  const { login } = useAuth();
-  const [email, setEmail] = useState("");
+  const { login, sessionExpired, lastUsername } = useAuth();
+  // null = not typed yet: show the remembered username, which can load
+  // after this screen first renders.
+  const [typedEmail, setEmail] = useState<string | null>(null);
+  const email = typedEmail ?? lastUsername;
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -33,6 +36,9 @@ export default function LoginScreen() {
 
         <Text style={styles.title}>Welcome back</Text>
         <Text style={styles.subtitle}>Sign in to continue to FlowDesk</Text>
+        {sessionExpired && (
+          <Text style={styles.expired}>Your session has expired. Sign in with your username and password to continue.</Text>
+        )}
 
         <View style={styles.form}>
           <TextInput
@@ -61,7 +67,9 @@ export default function LoginScreen() {
           <Text style={styles.buttonLabel}>{submitting ? "Signing in…" : "Sign In"}</Text>
         </TouchableOpacity>
 
-        <Text style={styles.hint}>First sign-in on this device. Next time, you&apos;ll unlock with Face ID or your passcode instead.</Text>
+        {!sessionExpired && (
+          <Text style={styles.hint}>Next time, you&apos;ll unlock with Face ID or your passcode while your session is still active.</Text>
+        )}
       </View>
 
       <Text style={styles.disclaimer}>This is a secure system. Unauthorised access is prohibited.</Text>
@@ -87,6 +95,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paper1,
     color: colors.ink
   },
+  expired: { color: colors.bad, fontSize: 13, textAlign: "center", marginTop: -14, marginBottom: 20 },
   error: { color: colors.bad, fontSize: 12.5, marginTop: spacing.md, textAlign: "center" },
   button: {
     width: "100%",

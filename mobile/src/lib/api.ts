@@ -14,6 +14,14 @@ import { clearToken, getToken } from "./secure-storage";
 // rule of only ever deploying to UAT unless explicitly asked - a PROD build
 // overrides this via an EAS build profile's environment config, not by
 // editing this default.
+// Called when the server refuses the session (expired, or signed out by an
+// admin) - the auth context sends the user to the username/password sign-in
+// instead of leaving them on an empty, unlocked app.
+let onUnauthorized: (() => void) | null = null;
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+
 const API = (Constants.expoConfig?.extra?.apiUrl as string) || "https://dt-externalproxy-1.etl.co.ls/flowdesk/uat";
 
 function formatApiError(json: any, fallback: string) {
@@ -44,8 +52,9 @@ async function req(path: string, options: RequestInit = {}) {
   const res = await fetch(`${API}${path}`, { ...options, headers });
   const json = await res.json().catch(() => ({}));
 
-  if (res.status === 401) {
+  if (res.status === 401 && token) {
     await clearToken();
+    onUnauthorized?.();
   }
   if (!res.ok) {
     const error = new Error(formatApiError(json, res.statusText)) as Error & { status?: number };
