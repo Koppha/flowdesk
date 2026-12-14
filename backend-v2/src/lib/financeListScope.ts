@@ -33,3 +33,13 @@ export const CLEARANCES_VIEW_ALL_DEFAULTS = ["ADMIN", "Section: Treasury & Finan
 export function seesAllClearances(userId: string, role: string): Promise<boolean> {
   return hasFeatureAccess(userId, role, CLEARANCES_VIEW_ALL_FEATURE, CLEARANCES_VIEW_ALL_DEFAULTS).catch(() => false);
 }
+
+// Roles & Permissions row "Advances: see every advance (view only)": the
+// Advance Requests report (every advance, with who it is waiting with) and
+// opening any advance - e.g. Treasury & Financial Accounting, the HOD over
+// Treasury and the CFO (Dec 2026).
+export const ADVANCES_VIEW_ALL_FEATURE = "advances_view_all";
+export const ADVANCES_VIEW_ALL_DEFAULTS = ["ADMIN", "Section: Treasury & Financial Accounting", "Treasury Management"];
+export function seesAllAdvances(userId: string, role: string): Promise<boolean> {
+  return hasFeatureAccess(userId, role, ADVANCES_VIEW_ALL_FEATURE, ADVANCES_VIEW_ALL_DEFAULTS).catch(() => false);
+}

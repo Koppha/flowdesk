@@ -42,6 +42,8 @@ const ALL_COLUMNS: { key: string; label: string }[] = [
   { key: "departure", label: "Departure" },
   { key: "return", label: "Return" },
   { key: "status", label: "Status" },
+  { key: "waitingWith", label: "Waiting With" },
+  { key: "waitingSince", label: "Waiting Since" },
   { key: "requested", label: "Requested" },
   { key: "approved", label: "Approved" },
   { key: "submitted", label: "Submitted" },
@@ -145,6 +147,8 @@ export default function ReportAdvances({ advances, travelTypes, onBack }: Props)
       submitted: a => fmtDate(a.submitted_at),
       approvedDate: a => fmtDate(a.approved_at),
       paidDate: a => fmtDate(a.paid_at),
+      waitingWith: a => a.waiting_with ? `${a.waiting_with}${a.waiting_step ? ` (${a.waiting_step})` : ""}` : "",
+      waitingSince: a => fmtDate(a.waiting_since),
     };
     const cols = ALL_COLUMNS.filter(c => visibleCols[c.key]);
     const headers = cols.map(c => c.label);
@@ -272,6 +276,8 @@ export default function ReportAdvances({ advances, travelTypes, onBack }: Props)
                   {visibleCols.requested && <th>Requested</th>}
                   {visibleCols.approved && <th>Approved</th>}
                   {visibleCols.submitted && <th>Submitted</th>}
+                  {visibleCols.waitingWith && <th>Waiting With</th>}
+                  {visibleCols.waitingSince && <th>Waiting Since</th>}
                   {visibleCols.approvedDate && <th>Approved Date</th>}
                   {visibleCols.paidDate && <th>Paid Date</th>}
                   <th style={{ width: 40 }} />
@@ -297,6 +303,8 @@ export default function ReportAdvances({ advances, travelTypes, onBack }: Props)
                     {visibleCols.requested && <td style={{ fontWeight: 600 }}>{formatMoney(a.requested_total, travelTypeCurrency(a.type, travelTypes))}</td>}
                     {visibleCols.approved && <td style={{ color: "var(--muted)" }}>{formatMoney(a.approved_total, travelTypeCurrency(a.type, travelTypes))}</td>}
                     {visibleCols.submitted && <td style={{ fontSize: 12, color: "var(--muted)" }}>{fmtDate(a.submitted_at || a.created_at)}</td>}
+                    {visibleCols.waitingWith && <td style={{ fontSize: 12 }}>{a.waiting_with ? <>{a.waiting_with}{a.waiting_step ? <div style={{ color: "var(--muted)" }}>{a.waiting_step}</div> : null}</> : "—"}</td>}
+                    {visibleCols.waitingSince && <td style={{ fontSize: 12, color: "var(--muted)" }}>{a.waiting_since ? fmtDate(a.waiting_since) : "—"}</td>}
                     {visibleCols.approvedDate && <td style={{ fontSize: 12, color: "var(--muted)" }}>{fmtDate(a.approved_at)}</td>}
                     {visibleCols.paidDate && <td style={{ fontSize: 12, color: "var(--muted)" }}>{fmtDate(a.paid_at)}</td>}
                     <td className="ep-dropdown-wrap">

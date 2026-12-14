@@ -4255,7 +4255,7 @@ export default function App() {
     vendor_contracts: { label: "Vendor Contracts", icon: FileText, visible: hasVendorContractsAccess, active: page === "VENDOR_CONTRACTS", onClick: go("VENDOR_CONTRACTS") },
     service_contracts: { label: "Service Contracts", icon: Wifi, visible: hasServiceContractsAccess, active: page === "SERVICE_CONTRACTS", onClick: go("SERVICE_CONTRACTS") },
     employee_contracts: { label: "Employee Contracts", icon: Users, visible: canAccessFeature("employee_contracts"), active: page === "EMPLOYEE_CONTRACTS", onClick: go("EMPLOYEE_CONTRACTS") },
-    report_advances: { label: "Advance Requests", icon: FileText, visible: canAccessFeature("report_advances"), active: page === "REPORT_ADVANCES", onClick: go("REPORT_ADVANCES") },
+    report_advances: { label: "Advance Requests", icon: FileText, visible: canAccessFeature("report_advances") || canAccessFeature("advances_view_all"), active: page === "REPORT_ADVANCES", onClick: go("REPORT_ADVANCES") },
     report_approval: { label: "Approval Performance", icon: Users, visible: canAccessFeature("report_advances"), active: page === "REPORT_APPROVAL", onClick: go("REPORT_APPROVAL") },
     report_process_performance: { label: "Process Performance", icon: BarChart3, visible: isAdminRole, active: page === "REPORT_PROCESS_PERFORMANCE", onClick: go("REPORT_PROCESS_PERFORMANCE") },
     sla_reports: { label: "SLA Reports", icon: BarChart3, visible: true, active: page === "SLA_REPORTS", onClick: go("SLA_REPORTS") },
@@ -5379,10 +5379,10 @@ export default function App() {
           <div className={`sidebar-group ${groupOpen("reports", ["REPORTS","SLA_REPORTS","REPORT_ADVANCES","REPORT_APPROVAL","REPORT_PROCESS_PERFORMANCE","REPORT_WORKFLOW","REPORT_AUDIT","REPORT_RECONCILIATION","REPORT_TOUR_ENGAGEMENT","REPORT_CLEARANCE_STATUS","REPORT_CLEARANCE_SUMMARY","REPORT_REFUNDS_DUE","REPORT_EMPLOYEE_PAYBACKS","REPORT_FULLY_CLEARED","REPORT_OUTSTANDING","REPORT_AGEING","REPORT_TREASURY_AUDIT","REPORT_DEPT_DIVISION","REPORT_OVERTIME","REPORT_STANDBY","REPORT_PAYMENTS"].includes(page)) ? "open" : ""}`}>
             <a href="#" className={navItemClass(["REPORTS","SLA_REPORTS","REPORT_ADVANCES","REPORT_APPROVAL","REPORT_PROCESS_PERFORMANCE","REPORT_WORKFLOW","REPORT_AUDIT","REPORT_RECONCILIATION","REPORT_TOUR_ENGAGEMENT","REPORT_CLEARANCE_STATUS","REPORT_CLEARANCE_SUMMARY","REPORT_REFUNDS_DUE","REPORT_EMPLOYEE_PAYBACKS","REPORT_FULLY_CLEARED","REPORT_OUTSTANDING","REPORT_AGEING","REPORT_TREASURY_AUDIT","REPORT_DEPT_DIVISION","REPORT_OVERTIME","REPORT_STANDBY","REPORT_PAYMENTS"].includes(page))} onClick={(e) => { e.preventDefault(); if (["REPORTS","SLA_REPORTS","REPORT_ADVANCES","REPORT_APPROVAL","REPORT_PROCESS_PERFORMANCE","REPORT_WORKFLOW","REPORT_AUDIT","REPORT_RECONCILIATION","REPORT_TOUR_ENGAGEMENT","REPORT_CLEARANCE_STATUS","REPORT_CLEARANCE_SUMMARY","REPORT_REFUNDS_DUE","REPORT_EMPLOYEE_PAYBACKS","REPORT_FULLY_CLEARED","REPORT_OUTSTANDING","REPORT_AGEING","REPORT_TREASURY_AUDIT","REPORT_DEPT_DIVISION","REPORT_OVERTIME","REPORT_STANDBY","REPORT_PAYMENTS"].includes(page)) toggleGroup("reports", true); else setPage("REPORTS"); }}><span className="sidebar-nav-icon"><BarChart3 size={18} aria-hidden /></span>Reports <strong><ChevronDown size={14} aria-hidden /></strong></a>
             <div className="sidebar-subnav">
-              {canAccessFeature("report_advances") && (
+              {(canAccessFeature("report_advances") || canAccessFeature("advances_view_all")) && (
                 <a href="#" className={navItemClass(page === "REPORT_ADVANCES")} onClick={(e) => { e.preventDefault(); setPage("REPORT_ADVANCES"); }}><FileText size={14} aria-hidden />Advance Requests</a>
               )}
-              {canAccessFeature("report_advances") && (
+              {(canAccessFeature("report_advances") || canAccessFeature("advances_view_all")) && (
                 <a href="#" className={navItemClass(page === "REPORT_APPROVAL")} onClick={(e) => { e.preventDefault(); setPage("REPORT_APPROVAL"); }}><Users size={14} aria-hidden />Approval Performance</a>
               )}
               {role === "ADMIN" && (
@@ -6102,6 +6102,7 @@ export default function App() {
                       { key: "finance_lists_all_companies", label: "Deductions, Refundable & View Clearances: every company (not just own)", group: "Finance Operations" },
                       { key: "clearances_view_all", label: "Clearances: see every clearance (view only, like an administrator)", group: "Finance Operations" },
                       { key: "payments_report",        label: "Payments Report (everything paid out or received, with who did it)", group: "Finance Operations" },
+                      { key: "advances_view_all",      label: "Advances: see every advance (view only, like an administrator)", group: "Finance Operations" },
                       { key: "salaries",               label: "Salaries",                 group: "Finance Operations" },
                       { key: "salary_advance_repayments", label: "Salary Advance Repayments (accept / reject)", group: "Finance Operations" },
                       { key: "it_provisioning",        label: "IT Provisioning",          group: "IT" },
@@ -6150,6 +6151,7 @@ export default function App() {
                       finance_lists_all_companies: ["ADMIN"],
                       clearances_view_all:    ["ADMIN", "Section: Treasury & Financial Accounting"],
                       payments_report:        ["ADMIN", "Treasury Management"],
+                      advances_view_all:      ["ADMIN", "Section: Treasury & Financial Accounting", "Treasury Management"],
                       salaries:               ["ADMIN"],
                       salary_advance_repayments: ["ADMIN","Section: Treasury & Financial Accounting","Team: Treasury & Financial Accounting"],
     it_provisioning:        ["ADMIN"],
@@ -7344,6 +7346,9 @@ export default function App() {
               {/* Report module cards */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14, marginBottom: 24 }}>
                 {([
+                  ...(canAccessFeature("advances_view_all") && !canAccessFeature("report_advances") ? [
+                    { icon: <FileText size={26} />, color: "#3b82f6", bg: "#eff6ff", title: "Advance Requests", desc: "Every advance request, who it is waiting with and since when - with filters and export.", action: () => setPage("REPORT_ADVANCES"), live: true },
+                  ] : []),
                   ...(canAccessFeature("report_advances") ? [
                     { icon: <FileText size={26} />, color: "#3b82f6", bg: "#eff6ff", title: "Advance Requests", desc: "Full admin view of all advance requests with filters and export.", action: () => setPage("REPORT_ADVANCES"), live: true },
                     { icon: <Users size={26} />, color: "#059669", bg: "#d1fae5", title: "Approval Performance", desc: "Approval rates, processing times, and department breakdowns.", action: () => setPage("REPORT_APPROVAL"), live: true },

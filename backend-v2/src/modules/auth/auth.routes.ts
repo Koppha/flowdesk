@@ -2363,7 +2363,7 @@ const FEATURE_KEYS = [
   "payments", "capture", "clearance_status_report",
   "accommodation", "hr_operations_review",
   "overtime_request", "overtime_claim", "treasury_processing", "payback_query",
-  "finance_lists_all_companies", "clearances_view_all", "payments_report"
+  "finance_lists_all_companies", "clearances_view_all", "payments_report", "advances_view_all"
 ] as const;
 
 const FEATURE_DEFAULTS: Record<string, string[]> = {
@@ -2419,7 +2419,9 @@ const FEATURE_DEFAULTS: Record<string, string[]> = {
   clearances_view_all: ["ADMIN", "Section: Treasury & Financial Accounting"],
   // Payments report (Finance > Reports): everything paid out or received,
   // with who did it - the Treasury Manager, HOD over Treasury and the CFO.
-  payments_report: ["ADMIN", "Treasury Management"]
+  payments_report: ["ADMIN", "Treasury Management"],
+  // Every advance, view only: the Advance Requests report and opening any advance.
+  advances_view_all: ["ADMIN", "Section: Treasury & Financial Accounting", "Treasury Management"]
 };
 
 // Permissions / workflow steps that name a group nobody is in (they reach

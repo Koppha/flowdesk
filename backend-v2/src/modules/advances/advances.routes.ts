@@ -1,3 +1,4 @@
+import { seesAllAdvances } from "../../lib/financeListScope.js";
 import { Router } from "express";
 import { z } from "zod";
 import { destinationProblem, travelRegionOf } from "../../lib/travelRegions.js";
@@ -520,6 +521,31 @@ export async function getAdvanceNotificationContext(advanceId: string) {
   )[0] ?? null;
 }
 
+// Who an advance still in progress is waiting with, and since when (the
+// previous step's sign-off, else when it was submitted) - for the Advance
+// Requests report, so a stuck step (e.g. an unused Book Accommodation step)
+// stands out.
+const STEP_KIND: Record<string, string> = {
+  DEPT_CAPTURE: "Capture", DEPT_ACCOMODATION: "Book accommodation", MARK_PAID: "Mark paid",
+  COUNTER_SIGN: "Countersign", APPROVE: "Approve"
+};
+function waitingWith(r: any): { waiting_with: string | null; waiting_step: string | null; waiting_since: string | null } {
+  const none = { waiting_with: null, waiting_step: null, waiting_since: null };
+  if (["DRAFT", "REJECTED", "CANCELLED", "PAID", "CLOSED"].includes(String(r.status))) return none;
+  const chain = Array.isArray(r.approval_chain) ? r.approval_chain : [];
+  const i = Number(r.workflow_step_order);
+  const step = Number.isInteger(i) ? chain[i] : null;
+  if (!step) return none;
+  const who = (Array.isArray(step.approvers) && step.approvers.length ? step.approvers.map((a: any) => a.name).filter(Boolean).join(", ") : null)
+    || step.approver_name || step.approval_group_name || step.position_name || null;
+  const prev = [...chain.slice(0, i)].reverse().find((s: any) => s.approved_at);
+  return {
+    waiting_with: who,
+    waiting_step: STEP_KIND[String(step.action_type || "APPROVE")] || step.position_name || null,
+    waiting_since: prev?.approved_at || r.submitted_at || r.created_at || null
+  };
+}
+
 export async function canViewAdvance(args: {
   role: string; requesterId: string; createdById: string; userId: string;
   approvalChain?: ChainStep[] | null; workflowStepOrder?: number | null; managerChainIds?: string[];
@@ -528,6 +554,8 @@ export async function canViewAdvance(args: {
   if (args.role === "ADMIN") return true;
   if (args.requesterId === args.userId) return true;
   if (args.createdById === args.userId) return true;
+  // "Advances: see every advance (view only)".
+  if (await seesAllAdvances(args.userId, args.role)) return true;
 
   // Anyone in the workflow's resolved approval chain can view — but only
   // once the chain has actually reached them. Without this cutoff, every
@@ -987,7 +1015,8 @@ advancesRouter.get("/", async (req: AuthedRequest, res, next) => {
       return res.json(rows);
     }
 
-    const allowed = await hasFeatureAccess(req.user!.userId, req.user!.role, "report_advances", ["ADMIN"]);
+    const allowed = (await hasFeatureAccess(req.user!.userId, req.user!.role, "report_advances", ["ADMIN"]))
+      || (await seesAllAdvances(req.user!.userId, req.user!.role));
     if (!allowed) throw forbidden("Not authorized to list all advances");
     const rows = await query(
       `SELECT ar.*, u.full_name AS requester_name, u.department AS department,
@@ -1001,7 +1030,7 @@ advancesRouter.get("/", async (req: AuthedRequest, res, next) => {
     );
     // The Advances report shows where and when each trip went.
     const trips = await tripDetailsForAdvances(rows.map((r: any) => r.id));
-    return res.json(rows.map((r: any) => ({ ...r, ...(trips.get(r.id) ?? { origin: null, destination: null, departure_date: null, return_date: null }) })));
+    return res.json(rows.map((r: any) => ({ ...r, ...waitingWith(r), ...(trips.get(r.id) ?? { origin: null, destination: null, departure_date: null, return_date: null }) })));
   } catch (err) {
     return next(err);
   }
