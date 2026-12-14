@@ -139,4 +139,19 @@ export async function ensureSignaturesSchema() {
   await query(`ALTER TABLE document_signatures ADD COLUMN IF NOT EXISTS channel text`);
   await query(`ALTER TABLE document_signature_placements ADD COLUMN IF NOT EXISTS channel text`);
   await query(`ALTER TABLE signable_documents ADD COLUMN IF NOT EXISTS channel text`);
+  // Comments on a routed document (Dec 2026): anyone who can see it may add
+  // one while it's open, whether they sign or not. A comment given when
+  // signing (kind SIGNED) or the reason for a rejection (kind REJECTED) is
+  // kept here too, so the thread reads in order.
+  await query(`
+    CREATE TABLE IF NOT EXISTS signable_document_comments (
+      id          uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+      document_id uuid        NOT NULL REFERENCES signable_documents(id) ON DELETE CASCADE,
+      author_id   uuid        REFERENCES users(id) ON DELETE SET NULL,
+      kind        text        NOT NULL DEFAULT 'COMMENT' CHECK (kind IN ('COMMENT', 'SIGNED', 'REJECTED')),
+      body        text        NOT NULL,
+      step_order  integer,
+      created_at  timestamptz NOT NULL DEFAULT now()
+    )`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_signable_document_comments_doc ON signable_document_comments (document_id, created_at)`);
 }

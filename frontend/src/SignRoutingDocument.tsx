@@ -4,7 +4,7 @@ import { renderPdfPage, type RenderTaskRef } from "./shared/pdfRender";
 import * as pdfjsLib from "pdfjs-dist";
 // @ts-ignore - Vite's ?url suffix resolves to the built worker's asset URL
 import pdfjsWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { api, getUserFromToken, downloadBlob } from "./api";
+import { api, getUserFromToken, downloadBlob, type SignDocComment } from "./api";
 import AiFillBox from "./components/AiFillBox";
 import PdfTextEditor from "./PdfTextEditor";
 import StaticPdfPage from "./shared/StaticPdfPage";
@@ -13,6 +13,7 @@ import { confirmAction } from "./alerts";
 import Swal from "sweetalert2";
 import { ApproverCombobox, type DirectoryUser } from "./shared/ApproverCombobox";
 import { Field, fieldStyle, labelStyle, SignatureCanvas } from "./SignDocument";
+import { MessageSquare } from "lucide-react";
 import { Upload, FilePlus2, FolderOpen, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, MousePointerClick, Share2, CheckCircle2, Users, Plus, Trash2, ArrowUp, ArrowDown, XCircle, Clock3, Ban, Download, ZoomIn, ZoomOut, Maximize2, Minimize2, PenLine, Type, SquareCheck, Undo2, Eye, Sparkles, X } from "lucide-react";
 
 // Measures typed text the way it's stamped (Helvetica) so the on-page box
@@ -118,6 +119,12 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
 
   const [showReject, setShowReject] = useState(false);
   const [rejectComment, setRejectComment] = useState("");
+  // Comments on the open document (anyone who can see it reads them; it can
+  // take new ones while it's open, from signers whether or not they sign).
+  const [comments, setComments] = useState<SignDocComment[]>([]);
+  const [commentDraft, setCommentDraft] = useState("");
+  const [sendingComment, setSendingComment] = useState(false);
+  const [signComment, setSignComment] = useState("");
   const [rejecting, setRejecting] = useState(false);
 
   const [myDocs, setMyDocs] = useState<any[]>([]);
@@ -463,6 +470,28 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
     scrollToPage(suggestion.pageNumber, suggestion.yPct);
   }
 
+  useEffect(() => {
+    if (!doc?.id) { setComments([]); return; }
+    let cancelled = false;
+    api.signableDocumentComments(doc.id).then((r) => { if (!cancelled) setComments(r.items || []); }).catch(() => { if (!cancelled) setComments([]); });
+    return () => { cancelled = true; };
+  }, [doc]);
+
+  async function sendComment() {
+    if (!doc || !commentDraft.trim() || sendingComment) return;
+    setSendingComment(true);
+    try {
+      await api.addSignableDocumentComment(doc.id, commentDraft.trim());
+      setCommentDraft("");
+      const r = await api.signableDocumentComments(doc.id);
+      setComments(r.items || []);
+    } catch (e: any) {
+      void Swal.fire({ icon: "error", title: "Comment not sent", text: e?.message || "" });
+    } finally {
+      setSendingComment(false);
+    }
+  }
+
   async function refreshCurrentDocument() {
     if (!docId) return;
     setDocLoading(true);
@@ -712,8 +741,10 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
         typedSignatureText: signMode === "type" ? typedName.trim() : undefined,
         signatureImageDataUrl: signMode !== "type" && sigImage ? sigImage : undefined,
         authorityUserId: onBehalfOf ? authorityUserId : undefined,
-        requestedNotation: onBehalfOf && policy?.overridable ? requestedNotation : undefined
+        requestedNotation: onBehalfOf && policy?.overridable ? requestedNotation : undefined,
+        comment: signComment.trim() || undefined
       });
+      setSignComment("");
       if (placed?.typedSigningsLeft !== undefined) {
         setTypedLeft(placed.typedSigningsLeft);
         if (placed.typedSigningsLeft === 0) {
@@ -1291,6 +1322,46 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
                   </div>
                 </div>
               )}
+              {doc && (
+                <div style={{ marginTop: 14 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 12, color: "var(--text)", marginBottom: 6 }}>
+                    <MessageSquare size={13} /> Comments{comments.length ? ` (${comments.length})` : ""}
+                  </div>
+                  {comments.length === 0 && <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 6 }}>No comments yet.</div>}
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {comments.map((c) => (
+                      <div key={c.id} style={{ fontSize: 12, padding: "7px 9px", borderRadius: 7, border: "1px solid var(--border)", background: c.kind === "REJECTED" ? "#fef2f2" : c.kind === "SIGNED" ? "#f0fdf4" : "var(--surface-soft)" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 2 }}>
+                          <span style={{ fontWeight: 600, color: "var(--text)" }}>
+                            {c.author_name || "Former user"}
+                            {c.kind === "SIGNED" && <span style={{ fontWeight: 500, color: "#059669" }}> · signed</span>}
+                            {c.kind === "REJECTED" && <span style={{ fontWeight: 500, color: "#dc2626" }}> · rejected</span>}
+                          </span>
+                          <span style={{ color: "var(--muted)", flexShrink: 0 }}>{new Date(c.created_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
+                        </div>
+                        <div style={{ color: "var(--text)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{c.body}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {doc.status === "OPEN" ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                      <textarea style={{ ...fieldStyle, minHeight: 48, resize: "vertical" }} value={commentDraft} maxLength={1000}
+                        onChange={(e) => setCommentDraft(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void sendComment(); } }}
+                        placeholder="Add a comment - you don't have to sign to comment" />
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <span style={{ fontSize: 11, color: "var(--muted)" }}>The sender{hasChain ? " and whoever's turn it is" : ""} will be told.</span>
+                        <button type="button" onClick={() => void sendComment()} disabled={sendingComment || !commentDraft.trim()}
+                          style={{ padding: "6px 12px", border: "none", borderRadius: 7, background: "#1d4ed8", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600, opacity: sendingComment || !commentDraft.trim() ? 0.6 : 1 }}>
+                          {sendingComment ? "Sending…" : "Add comment"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>Comments are closed - this document is {doc.status === "COMPLETED" ? "finished" : "rejected"}.</div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, padding: 16, position: "sticky", top: 16 }}>
@@ -1443,6 +1514,11 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
                       </div>
                     )}
                   </div>
+
+                  <Field label="Comment (optional)">
+                    <textarea style={{ ...fieldStyle, minHeight: 48, resize: "vertical" }} value={signComment} maxLength={1000}
+                      onChange={(e) => setSignComment(e.target.value)} placeholder="Add a note with your signature - everyone on the document sees it" />
+                  </Field>
 
                   <label style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 11, cursor: "pointer" }}>
                     <input type="checkbox" checked={consentChecked} onChange={(e) => setConsentChecked(e.target.checked)} style={{ marginTop: 2 }} />

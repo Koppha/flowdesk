@@ -123,6 +123,7 @@ export type ChatConversation = {
   last_message: { body: string; deleted: boolean; kind: string; sender_id: string | null; sender_name: string | null; created_at: string; files: number } | null;
 };
 export type ChatFile = { id: string; name: string; mime: string | null; size: number };
+export type SignDocComment = { id: string; author_id: string | null; author_name: string | null; kind: "COMMENT" | "SIGNED" | "REJECTED"; body: string; step_order: number | null; created_at: string };
 export type ChatReaction = { emoji: string; user_ids: string[]; names: string[] };
 export type ChatMessage = {
   id: string; sender_id: string | null; sender_name: string | null; kind: "TEXT" | "SYSTEM"; body: string; created_at: string; updated_at?: string;
@@ -1135,7 +1136,14 @@ export const api = {
     consentStatement: string; pageNumber: number; xPct: number; yPct: number; widthPct: number;
     typedSignatureText?: string | null; signatureImageDataUrl?: string | null;
     authorityUserId?: string; requestedNotation?: "AI" | "PP";
+    comment?: string;
   }) => req(`/signatures/documents/${id}/sign`, { method: "POST", body: JSON.stringify(data) }),
+  // Comments on a document: everyone who can see it reads them; signers and
+  // the sender add them while it's open, whether they sign or not.
+  signableDocumentComments: (id: string) =>
+    req(`/signatures/documents/${id}/comments`) as Promise<{ items: SignDocComment[] }>,
+  addSignableDocumentComment: (id: string, body: string) =>
+    req(`/signatures/documents/${id}/comments`, { method: "POST", body: JSON.stringify({ body }) }),
   rejectSignableDocument: (id: string, comment: string) =>
     req(`/signatures/documents/${id}/reject`, { method: "POST", body: JSON.stringify({ comment }) }),
   annotateTickSignableDocument: (id: string, data: { pageNumber: number; xPct: number; yPct: number; sizePct: number; kind: "CHECK" | "CROSS"; color: string }) =>

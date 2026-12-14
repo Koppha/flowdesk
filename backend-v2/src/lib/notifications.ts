@@ -3604,6 +3604,35 @@ export async function notifySignatureRejected(args: {
   }
 }
 
+export async function notifySignatureComment(args: {
+  documentId: string;
+  documentTitle: string;
+  toEmail: string | null;
+  toName: string | null;
+  byName: string | null;
+  comment: string;
+  yourTurn: boolean;
+  openUrl: string;
+}) {
+  try {
+    if (!args.toEmail) return;
+    const body = [
+      header("COMMENT ON A DOCUMENT"),
+      ``,
+      `Hello ${args.toName || ""},`,
+      ``,
+      `${args.byName || "Someone"} commented on "${args.documentTitle}"${args.yourTurn ? " - it is waiting for your signature" : ""}.`,
+      ``,
+      detailBlock([["Comment", args.comment], ["Open the document", args.openUrl]]),
+      ``,
+      footer()
+    ].join("\n");
+    await sendMail({ to: [args.toEmail], subject: `[Comment] ${args.documentTitle}`, text: body });
+  } catch (error) {
+    logger.warn("signature_comment_notification_failed", { document_id: args.documentId, error: serializeError(error) });
+  }
+}
+
 export async function notifySignatureCompleted(args: {
   documentId: string;
   documentTitle: string;

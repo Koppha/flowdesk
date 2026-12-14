@@ -19,7 +19,7 @@ import {
   createSignableDocument, getSignableDocument, getSignableDocumentByCode,
   listSignableDocumentsForUser, listPlacementsForDocument, addSignaturePlacement,
   rejectSignableDocument, addTextToDocument, finishSignableDocument, addTickToDocument,
-  undoLastEdit, undoableEditCount, deleteSignableDocument, assertCanSeeDocument,
+  undoLastEdit, undoableEditCount, deleteSignableDocument, assertCanSeeDocument, listDocumentComments, addDocumentComment,
   listMyDocuments, type MyDocumentsState
 } from "./signatures.service.js";
 import { getSigningPerformance, getMySigningPerformance } from "./signatures.performance.js";
@@ -420,6 +420,36 @@ signaturesRouter.post("/documents/:id/reject", async (req: AuthedRequest, res, n
   }
 });
 
+// Comments on a document: read by anyone who can see it; added while it's
+// open, whether or not the writer signs.
+signaturesRouter.get("/documents/:id/comments", async (req: AuthedRequest, res, next) => {
+  try {
+    await ensureSignaturesSchema();
+    const doc = await getSignableDocument(req.params.id);
+    if (doc.status === "DELETED" && req.user!.role !== "ADMIN") throw notFound("This document was deleted.");
+    await assertCanSeeDocument(doc, req.user!);
+    return res.json({ items: await listDocumentComments(doc.id) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+const CommentSchema = z.object({ body: z.string().trim().min(1, "Write a comment first").max(1000, "A comment can be at most 1,000 characters") });
+signaturesRouter.post("/documents/:id/comments", async (req: AuthedRequest, res, next) => {
+  try {
+    const parsed = CommentSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest(parsed.error.issues[0]?.message || "Write a comment first");
+    await ensureSignaturesSchema();
+    const doc = await getSignableDocument(req.params.id);
+    if (doc.status === "DELETED") throw notFound("This document was deleted.");
+    await assertCanSeeDocument(doc, req.user!);
+    const row = await addDocumentComment(doc, { userId: req.user!.userId, fullName: req.user!.fullName || null }, parsed.data.body);
+    return res.status(201).json(row);
+  } catch (err) {
+    return next(err);
+  }
+});
+
 const TextAnnotationSchema = z.object({
   pageNumber: z.coerce.number().int().min(1),
   xPct: z.coerce.number().min(0).max(1),
@@ -496,7 +526,8 @@ const PlacementSchema = z.object({
   typedSignatureText: z.string().trim().optional(),
   signatureImageDataUrl: z.string().trim().optional(),
   authorityUserId: z.string().uuid().optional(),
-  requestedNotation: z.enum(["AI", "PP"]).optional()
+  requestedNotation: z.enum(["AI", "PP"]).optional(),
+  comment: z.string().trim().max(1000).optional()
 });
 signaturesRouter.post("/documents/:id/sign", async (req: AuthedRequest, res, next) => {
   if (!(await getBooleanSystemSetting(SYSTEM_SETTING_KEYS.signatureModuleEnabled, true))) {
@@ -533,7 +564,8 @@ signaturesRouter.post("/documents/:id/sign", async (req: AuthedRequest, res, nex
       typedSignatureText: parsed.data.typedSignatureText || null,
       signatureImageDataUrl: parsed.data.signatureImageDataUrl || null,
       authorityUserId: parsed.data.authorityUserId || null,
-      authorityName
+      authorityName,
+      comment: parsed.data.comment || null
     }).catch(async (e) => { await typedClaim?.settle(false); throw e; });
     await typedClaim?.settle(true);
 

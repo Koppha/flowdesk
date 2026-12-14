@@ -6,7 +6,7 @@ import { stampSignature, stampDocumentFooter, stampSignatureMarkAtPosition, gene
 import { stampTextAnnotations, stampTickMarks, type TickMarkInput } from "../../lib/pdf/textAnnotate.js";
 import { getStringSystemSetting, setStringSystemSetting, getBooleanSystemSetting, setBooleanSystemSetting, SYSTEM_SETTING_KEYS } from "../../lib/systemSettings.js";
 import { env } from "../../config/env.js";
-import { notifySignatureTurn, notifySignatureRejected, notifySignatureCompleted } from "../../lib/notifications.js";
+import { notifySignatureTurn, notifySignatureRejected, notifySignatureCompleted, notifySignatureComment } from "../../lib/notifications.js";
 import { readStoredFile, writeStoredFile, ensureLocalFile } from "../../lib/fileStore.js";
 import { sendPushToUser } from "../../lib/push.js";
 
@@ -421,6 +421,8 @@ export interface AddSignaturePlacementInput {
   authorityName?: string | null;
   requestedNotation?: SignatureNotation | null;
   channel?: string | null;
+  /** Optional comment given with the signature (routed or not). */
+  comment?: string | null;
 }
 
 export async function addSignaturePlacement(input: AddSignaturePlacementInput) {
@@ -479,7 +481,8 @@ export async function addSignaturePlacement(input: AddSignaturePlacementInput) {
     // Advance the route: mark the acting step SIGNED and move to the next
     // one - once the last step signs, the document is COMPLETED and
     // nobody can act on it further.
-    const nextChain = chain.map((s, i) => i === doc.current_step_order ? { ...s, status: "SIGNED" as const, acted_at: signedAt.toISOString() } : s);
+    const signComment = input.comment?.trim() || null;
+    const nextChain = chain.map((s, i) => i === doc.current_step_order ? { ...s, status: "SIGNED" as const, acted_at: signedAt.toISOString(), ...(signComment ? { comment: signComment } : {}) } : s);
     const nextStepOrder = doc.current_step_order + 1;
     const nextStatus = nextStepOrder >= nextChain.length ? "COMPLETED" : "OPEN";
     await query(
@@ -498,6 +501,13 @@ export async function addSignaturePlacement(input: AddSignaturePlacementInput) {
       await notifySignatureCompleted({ documentId: doc.id, documentTitle: doc.title, creatorEmail: creator?.email ?? null, creatorName: creator?.full_name ?? null });
       pushDocument(doc.created_by_id, doc, "Document fully signed", doc.title);
     }
+  }
+
+  if (input.comment?.trim()) {
+    await query(
+      `INSERT INTO signable_document_comments (document_id, author_id, kind, body, step_order) VALUES ($1, $2, 'SIGNED', $3, $4)`,
+      [input.documentId, input.signerId, input.comment.trim().slice(0, 1000), chain.length ? doc.current_step_order : null]
+    );
   }
 
   return { id: row.id, documentId: input.documentId, contentHash };
@@ -537,6 +547,10 @@ export async function rejectSignableDocument(input: RejectSignableDocumentInput)
   await query(
     `UPDATE signable_documents SET approval_chain = $1, status = 'REJECTED', updated_at = now() WHERE id = $2`,
     [JSON.stringify(nextChain), input.documentId]
+  );
+  await query(
+    `INSERT INTO signable_document_comments (document_id, author_id, kind, body, step_order) VALUES ($1, $2, 'REJECTED', $3, $4)`,
+    [input.documentId, input.signerId, input.comment.slice(0, 1000), doc.current_step_order]
   );
 
   // The reason goes to the creator and to everyone who already signed on
@@ -673,6 +687,46 @@ export async function deleteSignableDocument(documentId: string, actor: { userId
 // once it reaches their step (or after they've signed). The creator and
 // admins always can; once completed, everyone on the route can. Documents
 // with no route are open to anyone with the link, as before.
+// ── Comments ────────────────────────────────────────────────────────────
+export async function listDocumentComments(documentId: string) {
+  return query<{ id: string; author_id: string | null; author_name: string | null; kind: string; body: string; step_order: number | null; created_at: string }>(
+    `SELECT c.id, c.author_id, u.full_name AS author_name, c.kind, c.body, c.step_order, c.created_at
+       FROM signable_document_comments c LEFT JOIN users u ON u.id = c.author_id
+      WHERE c.document_id = $1
+      ORDER BY c.created_at`,
+    [documentId]
+  );
+}
+
+// A comment without signing: anyone who can see the document, while it's
+// open. The sender and whoever's turn it is hear about it (never the writer).
+export async function addDocumentComment(doc: any, author: { userId: string; fullName: string | null }, body: string) {
+  if (doc.status !== "OPEN") throw badRequest(doc.status === "COMPLETED" ? "This document is finished - comments are closed." : doc.status === "REJECTED" ? "This document was rejected - comments are closed." : "This document can't take comments.");
+  const text = body.trim().slice(0, 1000);
+  if (!text) throw badRequest("Write a comment first");
+  const chain: RoutingChainStep[] = Array.isArray(doc.approval_chain) ? doc.approval_chain : [];
+  const row = (await query<{ id: string; created_at: string }>(
+    `INSERT INTO signable_document_comments (document_id, author_id, kind, body, step_order) VALUES ($1, $2, 'COMMENT', $3, $4) RETURNING id, created_at`,
+    [doc.id, author.userId, text, chain.length ? doc.current_step_order : null]
+  ))[0];
+  await query(`UPDATE signable_documents SET updated_at = now() WHERE id = $1`, [doc.id]);
+
+  const turn = chain.length ? chain[doc.current_step_order]?.approver_id : null;
+  const recipientIds = [...new Set([doc.created_by_id, turn].filter(Boolean) as string[])].filter((id) => id !== author.userId);
+  if (recipientIds.length) {
+    const people = await query<{ id: string; email: string; full_name: string | null }>(`SELECT id, email, full_name FROM users WHERE id = ANY($1::uuid[]) AND is_active = true`, [recipientIds]);
+    for (const p of people) {
+      void notifySignatureComment({
+        documentId: doc.id, documentTitle: doc.title, toEmail: p.email, toName: p.full_name,
+        byName: author.fullName, comment: text, yourTurn: p.id === turn,
+        openUrl: `${env.APP_URL.replace(/\/$/, "")}/?signDoc=${doc.id}`
+      });
+      pushDocument(p.id, doc, `Comment on "${doc.title}"`, `${author.fullName || "Someone"}: ${text.length > 120 ? `${text.slice(0, 119)}…` : text}`);
+    }
+  }
+  return row;
+}
+
 export async function assertCanSeeDocument(doc: any, actor: { userId: string; role: string }) {
   const chain: RoutingChainStep[] = Array.isArray(doc.approval_chain) ? doc.approval_chain : [];
   if (!chain.length || actor.role === "ADMIN" || doc.created_by_id === actor.userId) return;

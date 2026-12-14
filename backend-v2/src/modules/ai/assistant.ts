@@ -118,7 +118,8 @@ Sign a Document (menu: Sign a Document):
 - Request Signature (multi-signer): upload a PDF, give it a title and choose the signers in order. Each signer gets it in their turn (email, push and the Approval Inbox); when everyone has signed it is completed. With no signers on the route, the sender (and anyone they shared it with) signs and the sender presses Finish.
 - Signing: draw or upload a signature (a saved one is reused; typed signatures are no longer accepted). Signers can also add text (Fill with AI can suggest it), tick boxes, and take back their last text or tick. Someone signing under another person's authority picks whose authority and the notation (a.i. or p.p.). A signer can reject with a reason, which stops the route. The sender or an administrator can delete a document.
 - Your signature requests lists documents sent and waiting; Documents you've signed lists what you signed. Sign a Document > My documents has Signed by me, Sent for signing and My performance. A shared link (ending ?signDoc=...) or "Open it" with a pasted link or ID opens a document. Every signed document carries a verification code that anyone can check on FlowDesk's verify page.
-- For "what do I need to sign", "who hasn't signed my document", "where is my document" use the signatures lookup, then get_signature_document for one document's signers.
+- Comments: everyone who can see a document reads its comments; signers and the sender can add one while it's open, whether or not they sign (the sender and whoever's turn it is are told), and a signer can add a comment with their signature. A rejection's reason shows there too.
+- For "what do I need to sign", "who hasn't signed my document", "where is my document", "what did people say about my document" use the signatures lookup, then get_signature_document for one document's signers and comments.
 
 Chat (menu or header: Chat, when switched on): private one-to-one and group chats with colleagues; only the people in a chat can read it (an administrator can export one conversation only for an HR or legal case, with a recorded reason).
 - Files: up to 5 per message, 25 MB each. Your messages show "Read"/"Unread" (one-to-one) or "N unread"/"All read" (groups) - click it to see who has and hasn't read it.
@@ -367,7 +368,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
   {
     name: "get_signature_document",
-    description: "One Sign a Document document the person can see (sent by them, waiting for their signature, or on its route): who sent it, its status, each signer in order with whether they have signed (and when), rejected, or not yet, whose turn it is and since when, and its verification code. document: the document's id from the signatures list, or words from its title. If several documents match, it returns them to choose from.",
+    description: "One Sign a Document document the person can see (sent by them, waiting for their signature, or on its route): who sent it, its status, each signer in order with whether they have signed (and when), rejected, or not yet, whose turn it is and since when, the comments people left (with or without signing), and its verification code. document: the document's id from the signatures list, or words from its title. If several documents match, it returns them to choose from.",
     input_schema: { type: "object", properties: { document: str }, required: ["document"], additionalProperties: false },
     strict: true,
     eager_input_streaming: true
@@ -1021,9 +1022,10 @@ async function signatureDocument(token: string, input: z.infer<typeof SignatureD
   }
   if (!match.length) return { error: `No document you can see matches "${input.document}".`, your_documents: docs.slice(0, 10).map((d) => clip(d.title, 100)) };
   if (match.length > 1) return { choose_one: match.slice(0, 10).map((d) => ({ id: d.id, title: clip(d.title, 100), sent_by: d.created_by_name, status: d.status, updated: day(d.updated_at) })), note: "Several documents match - ask which one." };
-  const r = await api(token, "GET", `/signatures/documents/${match[0].id}`);
+  const [r, cm] = await Promise.all([api(token, "GET", `/signatures/documents/${match[0].id}`), api(token, "GET", `/signatures/documents/${match[0].id}/comments`)]);
   if (r.status !== 200) return apiError(r);
   const d = r.data;
+  const comments = cm.status === 200 ? rowsOf(cm.data) : [];
   const chain: any[] = Array.isArray(d.approvalChain) ? d.approvalChain : [];
   const STATUS: Record<string, string> = { OPEN: "being signed", COMPLETED: "completed - everyone has signed", REJECTED: "rejected - its route has stopped", DELETED: "deleted" };
   const current = d.status === "OPEN" ? chain[d.currentStepOrder] : null;
@@ -1042,6 +1044,7 @@ async function signatureDocument(token: string, input: z.infer<typeof SignatureD
     })),
     ...(chain.length === 0 ? { note: "No signing route - the sender and anyone they shared it with sign it, and the sender finishes it." } : {}),
     signatures_placed: (Array.isArray(d.placements) ? d.placements : []).filter((p: any) => p.signedAt).length,
+    ...(comments.length ? { comments: comments.slice(-15).map((c: any) => ({ by: c.author_name || "former user", when: day(c.created_at), with: c.kind === "SIGNED" ? "their signature" : c.kind === "REJECTED" ? "their rejection" : null, text: clip(c.body, 300) })) } : {}),
     ...(d.closedAt ? { closed: day(d.closedAt), closed_by: d.closedByName || null } : {}),
     verification_code: d.verificationCode,
     open_link: `${env.APP_URL.replace(/\/$/, "")}/?signDoc=${d.id}`,
