@@ -25,7 +25,7 @@ import { ensureReportingViewsSchema } from "../modules/reporting/reporting.schem
 import { ensureSignaturesSchema } from "../modules/signatures/signatures.schema.js";
 import { ensureSlaReminderSchema } from "../modules/sla/sla.schema.js";
 import { ensureDistributionsSchema } from "../modules/distributions/distributions.routes.js";
-import { ensurePushTokensSchema } from "../lib/pushTokens.js";
+import { dedupeMobilePushTokens, ensurePushTokensSchema } from "../lib/pushTokens.js";
 import { ensureMobileAppBuildsSchema } from "../lib/mobileAppBuilds.js";
 import { ensureMobileAppEventsSchema } from "../lib/mobileAppEvents.js";
 import { DEFAULT_ECONET_LOGO_DATA_URI } from "../lib/pdf/assets/econetLogo.js";
@@ -88,6 +88,7 @@ export async function bootstrapSystem() {
   await ensureSlaReminderSchema();
   await ensureDistributionsSchema();
   await ensurePushTokensSchema();
+  await dedupeMobilePushTokens();
   await ensureMobileAppBuildsSchema();
   await ensureMobileAppEventsSchema();
 }

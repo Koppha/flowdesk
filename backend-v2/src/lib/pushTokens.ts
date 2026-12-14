@@ -19,13 +19,35 @@ export async function ensurePushTokensSchema() {
   `);
 }
 
+// A phone's token belongs to whoever signed in on it last. Earlier versions
+// kept it for every account ever used on the phone, so that phone got all of
+// those accounts' notifications (e.g. a tester's phone got the admin's).
+// Run once at startup: keeps only the latest account per token.
+export async function dedupeMobilePushTokens() {
+  await query(`
+    DELETE FROM mobile_push_tokens t
+     WHERE EXISTS (
+       SELECT 1 FROM mobile_push_tokens n
+        WHERE n.expo_push_token = t.expo_push_token
+          AND (n.updated_at > t.updated_at OR (n.updated_at = t.updated_at AND n.id > t.id))
+     )
+  `);
+}
+
+/** This phone is now signed in as userId: its notifications go to that account only. */
 export async function saveMobilePushToken(userId: string, expoPushToken: string) {
+  await query(`DELETE FROM mobile_push_tokens WHERE expo_push_token = $1 AND user_id <> $2`, [expoPushToken, userId]);
   await query(
     `INSERT INTO mobile_push_tokens (user_id, expo_push_token)
      VALUES ($1, $2)
      ON CONFLICT (user_id, expo_push_token) DO UPDATE SET updated_at = now()`,
     [userId, expoPushToken]
   );
+}
+
+/** Signed out on this phone: stop sending this account's notifications to it. */
+export async function removeMobilePushToken(userId: string, expoPushToken: string) {
+  await query(`DELETE FROM mobile_push_tokens WHERE user_id = $1 AND expo_push_token = $2`, [userId, expoPushToken]);
 }
 
 // Per-user notification preferences, set from FlowDesk Mobile (Profile >

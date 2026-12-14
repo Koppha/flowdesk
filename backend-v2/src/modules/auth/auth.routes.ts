@@ -16,7 +16,7 @@ import { notifyProfileCompleted, notifyUserOnboarded, notifyUserReactivated, not
 import { addGroupMember, createPermissionGroup, deletePermissionGroup, ensurePermissionGroupTables, getUserGroups, isOrgStructureGroupName, listGroupMembers, listPermissionGroups, removeGroupMember, setGroupVisibility, setUserGroups } from "../../lib/permissionGroups.js";
 import { generateDelegationReference, getDelegationRequestTypes, setDelegationRequestTypes, writeDelegationAudit } from "../../lib/delegations.js";
 import { reassignPendingRequestsForMovedEmployee, syncApproverTitleForPendingSteps } from "../../lib/approvalReassignment.js";
-import { ensurePushTokensSchema, getNotificationPrefs, saveMobilePushToken, setNotificationPrefs } from "../../lib/pushTokens.js";
+import { ensurePushTokensSchema, getNotificationPrefs, removeMobilePushToken, saveMobilePushToken, setNotificationPrefs } from "../../lib/pushTokens.js";
 import { clientInfo, ensureMobileAppEventsSchema, recordMobileAppEvent } from "../../lib/mobileAppEvents.js";
 
 const ACCOUNT_DEACTIVATED = "Your FlowDesk account has been deactivated. Contact your administrator.";
@@ -553,6 +553,19 @@ authRouter.post("/push-token", async (req: AuthedRequest, res, next) => {
     if (!parsed.success) throw badRequest("Invalid payload", parsed.error.flatten());
     await ensurePushTokensSchema();
     await saveMobilePushToken(req.user!.userId, parsed.data.expoPushToken);
+    return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Sign out on FlowDesk Mobile: this phone stops getting this account's pushes.
+authRouter.delete("/push-token", async (req: AuthedRequest, res, next) => {
+  try {
+    const parsed = PushTokenSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest("Invalid payload", parsed.error.flatten());
+    await ensurePushTokensSchema();
+    await removeMobilePushToken(req.user!.userId, parsed.data.expoPushToken);
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
