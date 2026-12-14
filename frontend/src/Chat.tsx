@@ -7,7 +7,8 @@
 // @mentions, recall within 24 h, reactions, pinned chats, an org directory
 // with online dots, and automatic Division/Department/Section groups.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, BellOff, Bell, BellRing, Building2, ChevronDown, ChevronRight, Download, FileText, LogOut, MessageSquarePlus, Paperclip, Pencil, Pin, PinOff, Reply, Search, Send, Settings, Smile, Undo2, UserPlus, Users, X, ShieldCheck } from "lucide-react";
+import { ArrowLeft, BellOff, Bell, BellRing, Building2, ChevronDown, ChevronRight, Download, FileText, Languages, LogOut, MessageSquarePlus, Paperclip, Pencil, Pin, PinOff, Reply, Search, Send, Settings, Smile, Sparkles, Undo2, UserPlus, Users, X, ShieldCheck } from "lucide-react";
+import AiAssistant from "./components/AiAssistant";
 import Swal from "sweetalert2";
 import { api, type ChatConversation, type ChatMessage, type ChatFile, type ChatRead, type ChatDirectoryPerson } from "./api";
 
@@ -19,6 +20,9 @@ const MAX_FILE_MB = 25;
 const RECALL_HOURS = 24;
 const REACTIONS = ["👍", "❤️", "😂", "✅", "🙏", "👀"];
 const EVERYONE = "Everyone";
+const ASSISTANT = "Assistant";
+// The private assistant chat isn't a stored conversation - it shows the AI Assistant.
+const AI_ID = "__assistant__";
 
 function escapeRegExp(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -412,7 +416,17 @@ function ChatSettings() {
   const [levels, setLevels] = useState<string[] | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [saving, setSaving] = useState(false);
-  const load = useCallback(() => api.chatAdminSettings().then((r) => { setLevels(r.autoGroups); setCounts(r.groupCounts || {}); }).catch(() => setLevels([])), []);
+  const [aiRead, setAiRead] = useState(false);
+  const load = useCallback(() => api.chatAdminSettings().then((r) => { setLevels(r.autoGroups); setCounts(r.groupCounts || {}); setAiRead(r.aiReadMessages === true); }).catch(() => setLevels([])), []);
+  async function toggleAiRead(next: boolean) {
+    if (next) {
+      const ok = await Swal.fire({ icon: "warning", title: "Let the AI read chat messages?",
+        html: `<div style="font-size:13px;text-align:left">When someone in a chat asks (@Assistant, Summarise, Suggest a reply, Translate), the AI reads that chat's recent messages to answer.<br><br>Those messages are sent to the AI service set under Settings &gt; AI Assistant. Free AI services may keep or learn from what they are sent.</div>`,
+        showCancelButton: true, confirmButtonText: "Allow" });
+      if (!ok.isConfirmed) return;
+    }
+    try { await api.chatAdminAiRead(next); setAiRead(next); } catch (e: any) { void Swal.fire({ icon: "error", title: "Couldn't save", text: e?.message || "" }); }
+  }
   useEffect(() => { void load(); }, [load]);
   const options: { key: string; label: string; help: string }[] = [
     { key: "DIVISION", label: "Division groups", help: "One group per Division (e.g. Finance, Technical) in each company." },
@@ -453,12 +467,29 @@ function ChatSettings() {
             <div><button type="button" className="button button-primary" disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</button></div>
           </div>
         )}
+        <div style={{ borderTop: "1px solid var(--border)", marginTop: 18, paddingTop: 14, maxWidth: 560 }}>
+          <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>AI in Chat</div>
+          <div style={{ fontSize: 12.5, color: "var(--muted)", marginBottom: 10 }}>
+            Everyone with the AI Assistant has a private FlowDesk Assistant chat, and can type @Assistant in a chat for general FlowDesk answers (never anyone's personal records). Reading a chat's messages - for @Assistant context and the Summarise, Suggest a reply and Translate helpers - needs this switch.
+          </div>
+          <label style={{ display: "flex", gap: 10, alignItems: "flex-start", cursor: "pointer" }}>
+            <input type="checkbox" style={{ marginTop: 3 }} checked={aiRead} onChange={(e) => void toggleAiRead(e.target.checked)} />
+            <span>
+              <span style={{ fontWeight: 600, fontSize: 13.5 }}>Let the AI read a chat's messages when someone in it asks</span>
+              <span style={{ display: "block", fontSize: 12.5, color: "var(--muted)" }}>Off by default. Messages are sent to the AI service only at that moment, for that chat.</span>
+            </span>
+          </label>
+        </div>
       </div>
     </div>
   );
 }
 
-export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: (n: number) => void }) {
+export default function Chat({ me, onUnreadChange, onAiDraftSaved, onAiOpenDraft }: {
+  me: Me; onUnreadChange?: (n: number) => void;
+  /** Passed to the private assistant chat (the AI Assistant can save drafts). */
+  onAiDraftSaved?: () => void; onAiOpenDraft?: (kind: string, id: string) => void;
+}) {
   const [tab, setTab] = useState<"CHATS" | "DIRECTORY" | "RECORDS" | "SETTINGS">("CHATS");
   const [convs, setConvs] = useState<ChatConversation[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -479,6 +510,11 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
   const [mentionIndex, setMentionIndex] = useState(0);
   const [readersFor, setReadersFor] = useState<ChatMessage | null>(null);
   const [reactFor, setReactFor] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<{ available: boolean; readsMessages: boolean }>({ available: false, readsMessages: false });
+  const [aiPendingSince, setAiPendingSince] = useState<string | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiResult, setAiResult] = useState<{ title: string; text: string } | null>(null);
+  const [unreadAtOpen, setUnreadAtOpen] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const draftRef = useRef<HTMLTextAreaElement>(null);
@@ -510,8 +546,21 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
     return () => clearInterval(t);
   }, [loadConvs]);
 
+  useEffect(() => {
+    api.chatAiStatus().then(setAiStatus).catch(() => setAiStatus({ available: false, readsMessages: false }));
+  }, []);
+
   const active = useMemo(() => convs?.find((c) => c.id === activeId) ?? null, [convs, activeId]);
-  const memberNames = useMemo(() => (active?.members || []).map((m) => m.full_name || "").filter(Boolean), [active]);
+  const memberNames = useMemo(() => [...(active?.members || []).map((m) => m.full_name || "").filter(Boolean), ...(aiStatus.available ? [ASSISTANT] : [])], [active, aiStatus.available]);
+
+  // "FlowDesk Assistant is answering…" until its reply arrives (or 90 s pass).
+  const aiAnswered = !!aiPendingSince && messages.some((m) => m.ai && m.created_at >= aiPendingSince);
+  useEffect(() => {
+    if (!aiPendingSince) return;
+    if (aiAnswered) { setAiPendingSince(null); return; }
+    const t = setTimeout(() => setAiPendingSince(null), 90_000);
+    return () => clearTimeout(t);
+  }, [aiPendingSince, aiAnswered]);
 
   const scrollToBottom = () => requestAnimationFrame(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; });
 
@@ -523,7 +572,7 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
 
   // Open a conversation: last 50 messages, then poll for newer ones.
   useEffect(() => {
-    if (!activeId) return;
+    if (!activeId || activeId === AI_ID) return;
     let cancelled = false;
     setMessages([]); setReads([]); setHasOlder(false); setLoadingMsgs(true); lastAtRef.current = null; serverNowRef.current = null; stickToBottom.current = true;
     setReplyTo(null); setUrgent(false); setMentionQuery(null); setReactFor(null);
@@ -580,19 +629,21 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
 
   // @mentions: the people whose "@Full Name" is in the text when it's sent.
   const mentionCandidates = useMemo(() => {
-    if (!active || active.kind !== "GROUP" || mentionQuery === null) return [];
+    if (!active || mentionQuery === null) return [];
     const t = mentionQuery.toLowerCase();
+    const assistant = aiStatus.available && (!t || ASSISTANT.toLowerCase().startsWith(t)) ? [{ id: "ai", name: ASSISTANT }] : [];
+    if (active.kind !== "GROUP") return assistant;
     const people = active.members.filter((m) => m.id !== me.userId && m.full_name)
       .filter((m) => !t || String(m.full_name).toLowerCase().split(/\s+/).some((w) => w.startsWith(t)) || String(m.full_name).toLowerCase().startsWith(t))
       .slice(0, 8).map((m) => ({ id: m.id, name: m.full_name as string }));
-    return (!t || EVERYONE.toLowerCase().startsWith(t) ? [{ id: "*", name: EVERYONE }] : []).concat(people);
-  }, [active, mentionQuery, me.userId]);
+    return [...assistant, ...(!t || EVERYONE.toLowerCase().startsWith(t) ? [{ id: "*", name: EVERYONE }] : []), ...people];
+  }, [active, mentionQuery, me.userId, aiStatus.available]);
 
   function onDraftChange(value: string, caret: number | null) {
     setDraft(value);
     const before = value.slice(0, caret ?? value.length);
     const m = /(?:^|\s)@([^\s@]{0,30})$/.exec(before);
-    setMentionQuery(m && active?.kind === "GROUP" ? m[1] : null);
+    setMentionQuery(m && (active?.kind === "GROUP" || aiStatus.available) ? m[1] : null);
     setMentionIndex(0);
   }
 
@@ -625,6 +676,7 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
       const msg = await api.chatSend(activeId, text, files, { urgent, replyToId: replyTo?.id, mentions, mentionAll });
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       lastAtRef.current = msg.created_at;
+      if (aiStatus.available && /@assistant\b/i.test(text)) setAiPendingSince(msg.created_at);
       setDraft(""); setFiles([]); setReplyTo(null); setUrgent(false); setMentionQuery(null); stickToBottom.current = true; scrollToBottom();
       void loadConvs();
     } catch (e: any) {
@@ -643,6 +695,24 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
     setReactFor(null);
     try { const updated = await api.chatReact(m.id, emoji); setMessages((prev) => prev.map((x) => (x.id === m.id ? updated : x))); }
     catch (e: any) { void Swal.fire({ icon: "error", title: "Couldn't react", text: e?.message || "" }); }
+  }
+
+  async function runAiHelper(action: "summarize" | "suggest_reply" | "translate", m?: ChatMessage) {
+    if (!active || aiBusy) return;
+    let language: "English" | "Sesotho" | undefined;
+    if (action === "translate") {
+      const { value } = await Swal.fire({ title: "Translate into", input: "select", inputOptions: { English: "English", Sesotho: "Sesotho" }, inputValue: "English", showCancelButton: true, confirmButtonText: "Translate" });
+      if (!value) return;
+      language = value;
+    }
+    setAiBusy(true);
+    try {
+      const r = await api.chatAiHelper(active.id, { action, count: action === "summarize" ? Math.max(unreadAtOpen, 20) : undefined, messageId: m?.id, language });
+      if (action === "suggest_reply") { setDraft(r.text); requestAnimationFrame(() => draftRef.current?.focus()); }
+      else setAiResult({ title: action === "summarize" ? "Summary of recent messages" : `Translation (${language})`, text: r.text });
+    } catch (e: any) {
+      void Swal.fire({ icon: "error", title: "The AI couldn't do that", text: e?.message || "" });
+    } finally { setAiBusy(false); }
   }
 
   function jumpTo(id: string) {
@@ -712,12 +782,23 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
           style={{ width: "100%", boxSizing: "border-box", padding: "8px 10px 8px 28px", border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface)", color: "var(--text)", fontSize: 13 }} />
       </div>
       <div style={{ overflowY: "auto", flex: 1 }}>
+        {aiStatus.available && (!filter.trim() || "flowdesk assistant ai".includes(filter.trim().toLowerCase())) && (
+          <button type="button" onClick={() => setActiveId(AI_ID)}
+            style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", padding: "10px 12px", border: "none", borderBottom: "1px solid var(--border)", cursor: "pointer",
+              background: activeId === AI_ID ? "var(--surface-soft)" : "rgba(124,58,237,.05)", color: "var(--text)" }}>
+            <div style={{ width: 38, height: 38, borderRadius: "50%", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "linear-gradient(135deg,#7c3aed,#db2777)", color: "#fff" }}><Sparkles size={18} /></div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 5 }}><Pin size={11} color="var(--muted)" /><span style={{ fontWeight: 600, fontSize: 13.5 }}>FlowDesk Assistant</span></div>
+              <div style={{ fontSize: 12.5, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Ask about FlowDesk or your own requests - only you see this chat</div>
+            </div>
+          </button>
+        )}
         {convs === null ? <div style={{ padding: 16, fontSize: 13, color: "var(--muted)" }}>Loading…</div>
           : !shownConvs.length ? <div style={{ padding: 16, fontSize: 13, color: "var(--muted)" }}>{convs.length ? "No chats match." : "No chats yet. Start one with New chat, or find someone under Directory."}</div>
           : shownConvs.map((c) => {
             const other = c.kind === "DIRECT" ? c.members.find((m) => m.id !== me.userId) : undefined;
             return (
-              <button key={c.id} type="button" onClick={() => setActiveId(c.id)}
+              <button key={c.id} type="button" onClick={() => { setUnreadAtOpen(c.unread || 0); setActiveId(c.id); }}
                 style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", padding: "10px 12px", border: "none", borderBottom: "1px solid var(--border)", cursor: "pointer",
                   background: c.id === activeId ? "var(--surface-soft)" : c.pinned_at ? "rgba(148,163,184,.08)" : "transparent", color: "var(--text)" }}>
                 <Avatar name={convName(c, me.userId)} group={c.kind === "GROUP"} org={c.is_org} online={other?.online} />
@@ -749,7 +830,18 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
   );
 
   let lastDay = "";
-  const thread = !active ? (
+  const thread = activeId === AI_ID ? (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
+      {narrow && (
+        <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--border)" }}>
+          <button type="button" onClick={() => setActiveId(null)} style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--text)", display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}><ArrowLeft size={16} /> Chats</button>
+        </div>
+      )}
+      <div style={{ flex: 1, minHeight: 0 }}>
+        <AiAssistant embedded open onClose={() => setActiveId(null)} onDraftSaved={() => onAiDraftSaved?.()} onOpenDraft={(kind, id) => onAiOpenDraft?.(kind, id)} />
+      </div>
+    </div>
+  ) : !active ? (
     <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)", fontSize: 13, padding: 24, textAlign: "center" }}>
       Choose a chat, or start a new one.<br />Chats are private to the people in them.
     </div>
@@ -762,6 +854,12 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
           <div style={{ fontWeight: 700, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{convName(active, me.userId)}</div>
           <div style={{ fontSize: 12, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{convSub(active, me.userId)}{active.kind === "GROUP" ? " · see who" : ""}</div>
         </button>
+        {aiStatus.readsMessages && (
+          <>
+            <button type="button" title="Summarise recent messages (only you see it)" disabled={aiBusy} onClick={() => void runAiHelper("summarize")} className="ep-btn-outline" style={{ ...iconBtn, color: "#7c3aed" }}><Sparkles size={14} /></button>
+            <button type="button" title="Suggest a reply (goes into your message box)" disabled={aiBusy} onClick={() => void runAiHelper("suggest_reply")} className="ep-btn-outline" style={{ ...iconBtn, color: "#7c3aed", fontSize: 11.5, fontWeight: 700 }}>{aiBusy ? "…" : "Reply"}</button>
+          </>
+        )}
         <button type="button" title={active.pinned_at ? "Unpin" : "Pin to the top of your chats"} onClick={() => void togglePin(active)} className="ep-btn-outline" style={iconBtn}>{active.pinned_at ? <PinOff size={14} /> : <Pin size={14} />}</button>
         <button type="button" title={active.muted ? "Turn alerts back on" : "Mute: no push, email or badge for this chat (except @mentions and urgent messages)"} onClick={() => void toggleMute()} className="ep-btn-outline" style={iconBtn}>{active.muted ? <BellOff size={14} /> : <Bell size={14} />}</button>
         {active.kind === "GROUP" && !active.is_org && <button type="button" title="Add people" onClick={() => setPicker("ADD")} className="ep-btn-outline" style={iconBtn}><UserPlus size={14} /></button>}
@@ -801,10 +899,11 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
           const mentionsMe = !mine && (m.mention_all || (m.mentions || []).includes(me.userId));
           return [sep, (
             <div key={m.id} id={`chat-msg-${m.id}`} style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", marginTop: 2, borderRadius: 8 }}>
-              {!mine && active.kind === "GROUP" && <div style={{ fontSize: 11, color: "var(--muted)", margin: "4px 0 2px 4px" }}>{m.sender_name || "Former user"}</div>}
+              {m.ai ? <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: "#7c3aed", fontWeight: 700, margin: "4px 0 2px 4px" }}><Sparkles size={11} /> FlowDesk Assistant</div>
+                : !mine && active.kind === "GROUP" && <div style={{ fontSize: 11, color: "var(--muted)", margin: "4px 0 2px 4px" }}>{m.sender_name || "Former user"}</div>}
               <div className="chat-bubble" style={{ position: "relative", maxWidth: "min(75%, 560px)", padding: "8px 11px", borderRadius: 12, borderBottomRightRadius: mine ? 4 : 12, borderBottomLeftRadius: mine ? 12 : 4,
                 background: mine ? (m.urgent ? "#b91c1c" : "#1d4ed8") : "var(--surface)", color: mine ? "#fff" : "var(--text)",
-                border: mine ? "none" : m.urgent ? "2px solid #dc2626" : mentionsMe ? "2px solid #f59e0b" : "1px solid var(--border)",
+                border: mine ? "none" : m.urgent ? "2px solid #dc2626" : mentionsMe ? "2px solid #f59e0b" : m.ai ? "1px solid #c4b5fd" : "1px solid var(--border)",
                 fontSize: 13.5, lineHeight: 1.4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                 {m.urgent && <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 700, marginBottom: 3, color: mine ? "#fecaca" : "#dc2626" }}><BellRing size={12} /> URGENT</div>}
                 {m.reply_to && (
@@ -822,6 +921,7 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
                 <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, fontSize: 10.5, opacity: 0.8, marginTop: 3 }}>
                   <button type="button" onClick={() => { setReplyTo(m); draftRef.current?.focus(); }} title="Reply" style={metaBtn}><Reply size={12} /></button>
                   <button type="button" onClick={() => setReactFor(reactFor === m.id ? null : m.id)} title="React" style={metaBtn}><Smile size={12} /></button>
+                  {aiStatus.readsMessages && !mine && m.body && <button type="button" onClick={() => void runAiHelper("translate", m)} disabled={aiBusy} title="Translate (only you see it)" style={metaBtn}><Languages size={12} /></button>}
                   {canRecall && <button type="button" onClick={() => void recallMessage(m)} title={`Recall (within ${RECALL_HOURS} hours)`} style={metaBtn}><Undo2 size={12} /></button>}
                   <span>{new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                   {receipt && recipients > 0 && (
@@ -855,6 +955,9 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
             </div>
           )];
         })}
+        {aiPendingSince && !aiAnswered && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#7c3aed", margin: "6px 4px" }}><Sparkles size={12} /> FlowDesk Assistant is answering…</div>
+        )}
       </div>
       <div style={{ borderTop: "1px solid var(--border)", padding: 10, position: "relative" }}
         onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
@@ -888,8 +991,8 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
             {mentionCandidates.map((c, i) => (
               <button key={c.id} type="button" onMouseDown={(e) => { e.preventDefault(); pickMention(c.name); }}
                 style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left", padding: "7px 10px", border: "none", background: i === mentionIndex ? "var(--surface-soft)" : "transparent", color: "var(--text)", cursor: "pointer", fontSize: 13 }}>
-                {c.id === "*" ? <Users size={14} /> : <Avatar name={c.name} size={22} />}
-                <span>{c.id === "*" ? "Everyone in this group" : c.name}</span>
+                {c.id === "*" ? <Users size={14} /> : c.id === "ai" ? <Sparkles size={14} color="#7c3aed" /> : <Avatar name={c.name} size={22} />}
+                <span>{c.id === "*" ? "Everyone in this group" : c.id === "ai" ? "Assistant - ask FlowDesk a general question here" : c.name}</span>
               </button>
             ))}
           </div>
@@ -912,7 +1015,7 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); }
             }}
             onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
-            placeholder={active.kind === "GROUP" ? "Write a message. @ to mention someone. Enter sends, Shift+Enter for a new line" : "Write a message. Enter sends, Shift+Enter for a new line"}
+            placeholder={active.kind === "GROUP" ? `Write a message. @ to mention someone${aiStatus.available ? " or @Assistant" : ""}. Enter sends, Shift+Enter for a new line` : `Write a message${aiStatus.available ? " (@Assistant for a FlowDesk question)" : ""}. Enter sends, Shift+Enter for a new line`}
             style={{ flex: 1, resize: "none", minHeight: 38, maxHeight: 140, padding: "9px 11px", border: `1px solid ${urgent ? "#dc2626" : "var(--border)"}`, borderRadius: 8, background: "var(--surface)", color: "var(--text)", fontSize: 13.5, fontFamily: "inherit" }} />
           <button type="button" className="button button-primary" onClick={() => void send()} disabled={sending || (!draft.trim() && !files.length)}
             style={{ padding: "8px 14px", display: "flex", alignItems: "center", gap: 6, ...(urgent ? { background: "#dc2626", borderColor: "#dc2626" } : {}) }}>
@@ -960,6 +1063,15 @@ export default function Chat({ me, onUnreadChange }: { me: Me; onUnreadChange?: 
               <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6, color: "#047857" }}>Read ({readers.readers.length})</div>
               {readers.readers.length ? readers.readers.map((n) => <div key={n} style={{ fontSize: 13, padding: "3px 0" }}>{n}</div>) : <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Nobody yet</div>}
             </div>
+          </div>
+        </Modal>
+      )}
+      {aiResult && (
+        <Modal title={aiResult.title} onClose={() => setAiResult(null)} width={520}>
+          <div style={{ fontSize: 13.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.5 }}>{aiResult.text}</div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 12, gap: 8 }}>
+            <span style={{ fontSize: 11.5, color: "var(--muted)" }}><Sparkles size={11} /> Written by AI - only you see this. Check it before relying on it.</span>
+            <button type="button" className="ep-btn-outline" onClick={() => void navigator.clipboard?.writeText(aiResult.text)}>Copy</button>
           </div>
         </Modal>
       )}

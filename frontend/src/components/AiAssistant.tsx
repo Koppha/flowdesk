@@ -176,7 +176,10 @@ function savedWidth() {
   }
 }
 
-export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft }: { open: boolean; onClose: () => void; onDraftSaved: () => void; onOpenDraft: (kind: string, id: string) => void }) {
+// embedded: shown inside another page (Chat's private "FlowDesk Assistant"
+// conversation) instead of docked beside the page - same assistant, history
+// and permissions, no resize handle and no docking.
+export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft, embedded = false }: { open: boolean; onClose: () => void; onDraftSaved: () => void; onOpenDraft: (kind: string, id: string) => void; embedded?: boolean }) {
   const setOpen = (v: boolean) => { if (!v) onClose(); };
   const [status, setStatus] = useState<{
     configured: boolean; enabled?: boolean; daily_limit: number; used_today: number;
@@ -195,7 +198,7 @@ export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft }
   widthRef.current = width;
   // While open, the page makes room for the panel instead of sitting under it.
   useEffect(() => {
-    if (!open) return;
+    if (!open || embedded) return;
     const html = document.documentElement;
     const apply = () => html.style.setProperty("--fda-w", `${clampWidth(widthRef.current)}px`);
     apply();
@@ -205,7 +208,7 @@ export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft }
       window.removeEventListener("resize", apply);
       html.classList.remove("fda-docked");
     };
-  }, [open, width]);
+  }, [open, width, embedded]);
   const keepWidth = (w: number) => {
     setWidth(w);
     try { localStorage.setItem(WIDTH_KEY, String(w)); } catch { /* private window: not remembered */ }
@@ -373,8 +376,8 @@ export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft }
 
   if (!open) return null;
   return (
-    <div role="dialog" aria-label="FlowDesk Assistant" className="fda-panel">
-      <div
+    <div role={embedded ? "region" : "dialog"} aria-label="FlowDesk Assistant" className={`fda-panel${embedded ? " fda-embedded" : ""}`}>
+      {!embedded && <div
         className="fda-resize"
         role="separator"
         aria-orientation="vertical"
@@ -386,7 +389,7 @@ export default function AiAssistant({ open, onClose, onDraftSaved, onOpenDraft }
         onPointerDown={startResize}
         onKeyDown={resizeKey}
         onDoubleClick={() => keepWidth(clampWidth(DEFAULT_WIDTH))}
-      />
+      />}
       <div className="fda-header">
         <div className="fda-logo"><Sparkles size={20} aria-hidden /></div>
         <div style={{ minWidth: 0, flex: 1 }}>

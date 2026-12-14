@@ -143,6 +143,13 @@ Every other process: list_active_processes says which processes are switched on 
 
 Charts: when an answer compares or trends numbers (totals by department, status, month or type; counts over time; shares of a whole) or the person asks for a chart or graph, call show_chart once you have the numbers (the chat can only show a chart through show_chart - never say "here's the chart" without calling it) - bar for comparing categories, line for change over time, pie for parts of one whole (up to 8 slices). Only chart numbers a lookup returned, exactly as returned; never estimate or invent values. Still give a short written summary of what the chart shows.`;
 
+// The "how FlowDesk works" part of the guide on its own - no lookups, no
+// personal data - for answers in shared chats (Chat's @Assistant).
+export function flowdeskGeneralGuide(): string {
+  const i = SYSTEM_GUIDE.indexOf("## FlowDesk guide");
+  return i >= 0 ? SYSTEM_GUIDE.slice(i) : SYSTEM_GUIDE;
+}
+
 // ── Parts of the guide only some people get ─────────────────────────────
 // Finance, admin and Service Contracts know-how (and their lookups) reach
 // only people with that access in FlowDesk - everyone else's assistant

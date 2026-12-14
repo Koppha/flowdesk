@@ -5619,7 +5619,8 @@ export default function App() {
             <Maintenance onOpenProcess={() => setPage("REQUEST_TYPES")} />
           ) : page === "CHAT" ? (
             chatModuleEnabled ? (
-              <Chat me={{ userId: profile?.id || me?.userId || "", role, fullName: profile?.full_name || me?.fullName || "" }} onUnreadChange={setChatUnread} />
+              <Chat me={{ userId: profile?.id || me?.userId || "", role, fullName: profile?.full_name || me?.fullName || "" }} onUnreadChange={setChatUnread}
+                onAiDraftSaved={() => void reloadMyRequests()} onAiOpenDraft={(kind, id) => void openAssistantDraft(kind, id)} />
             ) : (
               <div className="ep-panel"><div className="ep-panel-body"><p>Chat is switched off. An administrator can switch it on under Process.</p></div></div>
             )

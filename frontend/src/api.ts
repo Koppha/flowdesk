@@ -130,6 +130,8 @@ export type ChatMessage = {
   /** Recalled by its sender. */
   deleted: boolean; files: ChatFile[];
   urgent?: boolean; mention_all?: boolean; mentions?: string[];
+  /** Written by the FlowDesk Assistant (@Assistant). */
+  ai?: boolean;
   reply_to_id?: string | null;
   reply_to?: { id: string; sender_name: string | null; deleted: boolean; body: string; files: number } | null;
   reactions?: ChatReaction[];
@@ -280,7 +282,11 @@ export const api = {
   chatPin: (id: string, pinned: boolean) => req(`/chat/conversations/${id}/pin`, { method: "PUT", body: JSON.stringify({ pinned }) }),
   chatReact: (messageId: string, emoji: string) => req(`/chat/messages/${messageId}/reactions`, { method: "POST", body: JSON.stringify({ emoji }) }) as Promise<ChatMessage>,
   chatDirectory: () => req("/chat/directory") as Promise<ChatDirectoryPerson[]>,
-  chatAdminSettings: () => req("/chat/admin/settings") as Promise<{ autoGroups: string[]; groupCounts: Record<string, number> }>,
+  chatAdminSettings: () => req("/chat/admin/settings") as Promise<{ autoGroups: string[]; groupCounts: Record<string, number>; aiReadMessages?: boolean }>,
+  chatAdminAiRead: (enabled: boolean) => req("/chat/admin/ai-read-messages", { method: "PUT", body: JSON.stringify({ enabled }) }),
+  chatAiStatus: () => req("/chat/ai-status") as Promise<{ available: boolean; readsMessages: boolean }>,
+  chatAiHelper: (id: string, body: { action: "summarize" | "suggest_reply" | "translate"; count?: number; messageId?: string; language?: "English" | "Sesotho" }) =>
+    req(`/chat/conversations/${id}/ai-helper`, { method: "POST", body: JSON.stringify(body) }) as Promise<{ text: string }>,
   chatAdminSaveSettings: (autoGroups: string[]) => req("/chat/admin/settings", { method: "PUT", body: JSON.stringify({ autoGroups }) }) as Promise<{ ok: boolean; autoGroups: string[]; result: { groups: number; added: number; removed: number } | null }>,
   chatMarkRead: (id: string) => req(`/chat/conversations/${id}/read`, { method: "POST" }),
   chatDeleteMessage: (messageId: string) => req(`/chat/messages/${messageId}`, { method: "DELETE" }),

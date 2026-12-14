@@ -33,6 +33,9 @@ export const SYSTEM_SETTING_KEYS = {
   // Which automatic group chats exist: comma list of DIVISION, DEPARTMENT,
   // SECTION (UI names). Empty = none (the default).
   chatAutoGroups: "chat_auto_groups",
+  // Whether the AI may read chat messages when someone in a chat asks it to
+  // (@Assistant context, Summarise, Suggest a reply, Translate). Default off.
+  chatAiReadMessages: "chat_ai_read_messages",
   // Claims (a trip already taken with no advance, Advances > Claims). A new
   // process: off until an admin switches it on under Process.
   claimsModuleEnabled: "claims_module_enabled",
