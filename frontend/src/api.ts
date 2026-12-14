@@ -452,6 +452,9 @@ export const api = {
   treasuryReconcilePayback: (id: string, data: any) => req(`/treasury/${id}/reconcile-payback`, { method: "POST", body: JSON.stringify(data) }),
   treasuryReturnToHr: (id: string, reason: string) => req(`/treasury/${id}/return-to-hr`, { method: "POST", body: JSON.stringify({ reason }) }),
 
+  // Payments report (Finance > Reports): paid out / received, with who did it.
+  paymentsReport: (kind: "payments" | "refunds" | "paybacks", from: string, to: string) =>
+    req(`/payments-report?${new URLSearchParams({ kind, from, to }).toString()}`) as Promise<{ items: any[] }>,
   treasuryReport: (report: string, params: Record<string, string> = {}) =>
     req(`/treasury-reports/${report}?${new URLSearchParams(params).toString()}`),
   treasuryReportCsv: (report: string, params: Record<string, string> = {}) =>

@@ -39,6 +39,7 @@ import { attendanceRouter } from "./modules/attendance/attendance.routes.js";
 import { compensationClaimsRouter } from "./modules/compensation-claims/compensation-claims.routes.js";
 import { treasuryRouter } from "./modules/treasury/treasury.routes.js";
 import { treasuryReportsRouter } from "./modules/treasury/treasury-reports.routes.js";
+import { paymentsReportRouter } from "./modules/treasury/payments-report.routes.js";
 import { itProvisioningRouter } from "./modules/it-provisioning/it-provisioning.routes.js";
 import { standbyRouter } from "./modules/standby/standby.routes.js";
 import { standbyReportsRouter } from "./modules/standby/standby-reports.routes.js";
@@ -165,6 +166,7 @@ export function createApp() {
   app.use("/compensation-claims", compensationClaimsRouter);
   app.use("/treasury", treasuryRouter);
   app.use("/treasury-reports", treasuryReportsRouter);
+  app.use("/payments-report", paymentsReportRouter);
   app.use("/it-provisioning", itProvisioningRouter);
   app.use("/admin/data-cleanup", dataCleanupRouter);
   app.use("/admin/approval-maintenance", approvalMaintenanceRouter);
