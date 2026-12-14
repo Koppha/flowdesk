@@ -202,6 +202,34 @@ async function syncClaimTripsFromAdvance(claimId: string, linkedAdvanceId: strin
   ))[0];
   const isDailyRateAdvance = travelTypeRow?.rate_kind === "DAILY";
 
+  // "Apply for Other" advances have no day-by-day lines, only one amount for
+  // a period. Copy that amount (less the extra cost, which the clearance
+  // carries separately) as one trip, or the clearance starts at 0 and can
+  // never be submitted (Dec 2026, a Fleet & Logistics clearance).
+  if (advanceLines.length === 0) {
+    const adv = (await query<{ approved_total: string; extra_cost_amount: string; external_start_date: string | null; purpose: string | null; beneficiary: string | null }>(
+      `SELECT ar.approved_total, ar.extra_cost_amount, ar.external_start_date, ar.purpose, ep.full_name AS beneficiary
+         FROM advance_requests ar
+         LEFT JOIN external_payees ep ON ep.id = ar.external_beneficiary_id
+        WHERE ar.id=$1`,
+      [linkedAdvanceId]
+    ))[0];
+    const lumpSum = Number((Number(adv?.approved_total || 0) - Number(adv?.extra_cost_amount || 0)).toFixed(2));
+    await withTransaction(async (client) => {
+      await client.query(`DELETE FROM claim_trips WHERE clearance_claim_id=$1`, [claimId]);
+      if (lumpSum > 0) {
+        await client.query(
+          `INSERT INTO claim_trips
+           (clearance_claim_id, trip_date, from_place, to_place, depart_time, arrive_time, km_travelled, petrol_allowance,
+            breakfast, lunch, dinner, other_expenses, purpose, line_total)
+           VALUES ($1, COALESCE($2::date, CURRENT_DATE), null, null, null, null, 0, 0, 0, $3, 0, 0, $4, $3)`,
+          [claimId, adv?.external_start_date ?? null, lumpSum, adv?.beneficiary ? `For ${adv.beneficiary}` : (adv?.purpose ?? null)]
+        );
+      }
+    });
+    return { claimTotal: Math.max(0, lumpSum) };
+  }
+
   // Delete + per-line insert run in one transaction — previously separate
   // unwrapped calls, so a crash/restart mid-loop could leave the claim with
   // only some of its trip lines while claim_total (computed below from the

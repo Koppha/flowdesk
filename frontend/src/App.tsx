@@ -2074,7 +2074,23 @@ export default function App() {
         // lines (meals pre-filled, transport/other start at 0). When editing
         // an existing claim, populateClearanceForm overrides this with saved
         // actuals instead.
-        if (!editingClaimId) {
+        // "Apply for Other" advances have no day-by-day lines - just one
+        // amount for a period. Start the clearance with one row holding that
+        // amount (less the extra cost, shown separately), or the form opens
+        // at 0 and refuses to submit (Dec 2026, a Fleet & Logistics
+        // clearance). Also repairs a draft already saved with only zeros.
+        const lumpSum = Number((Number(detail.approved_total || 0) - advanceExtra).toFixed(2));
+        if (!lines.length && lumpSum > 0) {
+          const lumpRow = {
+            ...emptyClearanceTripRow(normalizeDateInputValue(detail.external_start_date || "") || undefined),
+            purpose: detail.external_beneficiary_name ? `For ${detail.external_beneficiary_name}` : (detail.purpose || ""),
+            lunch: lumpSum
+          };
+          setClearanceTrips((prev) => {
+            const prevTotal = prev.reduce((s, t) => s + (Number(t.lunch) || 0) + (Number(t.petrol_allowance) || 0) + (Number(t.other_expenses) || 0), 0);
+            return !editingClaimId || prevTotal <= 0 ? [lumpRow] : prev;
+          });
+        } else if (!editingClaimId) {
           // A DAILY-rate line (CMA/international per diem) can cover several
           // days on one line_date - expand it into one clearance row per day
           // so the settlement form keeps the same per-day breakdown as
