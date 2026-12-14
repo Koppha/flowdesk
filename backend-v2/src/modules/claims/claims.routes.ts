@@ -9,7 +9,9 @@ import { badRequest, forbidden, notFound } from "../../lib/errors.js";
 import { query, withTransaction } from "../../lib/db.js";
 import { getBooleanSystemSetting, SYSTEM_SETTING_KEYS } from "../../lib/systemSettings.js";
 import { assertUserCanRequest } from "../../lib/userProfile.js";
-import { notifyClaimTask, notifyPaybackProofRejected, notifyTreasuryQueueItem } from "../../lib/notifications.js";
+import { notifyClaimTask, notifyPaybackProofRejected, notifyTreasuryQueueItem, sendDirectMail } from "../../lib/notifications.js";
+import { adminAlertEmails } from "../../lib/permissionHealth.js";
+import { logger, serializeError } from "../../lib/logger.js";
 import { sanitizeUploadFilename, fileExtensionFilter } from "../../lib/uploads.js";
 import { getDelegatedManagerIds } from "../../lib/delegations.js";
 import { isTravelAdvanceType } from "../../lib/travel.js";
@@ -1065,7 +1067,11 @@ claimsRouter.post("/:id/submit", async (req: AuthedRequest, res, next) => {
         ? [{ id: chain[0].approver_id, name: chain[0].approver_name, email: chain[0].approver_email, title: chain[0].approver_title || chain[0].position_name }]
         : [];
     } else {
-      await query(`UPDATE clearance_claims SET status='SUBMITTED', submitted_at=now(), updated_at=now() WHERE id=$1`, [req.params.id]);
+      // No workflow matches this person: refuse rather than mark it submitted
+      // with no approver - two EXCO clearances sat in nobody's inbox for six
+      // days that way (Dec 2026). It stays a draft; admins are told at once.
+      void alertNoClearanceRoute(claim, isClaim, linkedAdvance?.type ?? claim.travel_type ?? null);
+      throw badRequest(`No approval route is set up for your ${isClaim ? "claim" : "clearance"} yet, so it can't be submitted. Your FlowDesk administrators have been told - it is saved as a draft; please submit it again once they confirm it's fixed.`);
     }
 
     const notificationContext = await getClaimNotificationContext(req.params.id);
@@ -1107,6 +1113,42 @@ claimsRouter.post("/:id/submit", async (req: AuthedRequest, res, next) => {
     return next(err);
   }
 });
+
+// Email the admin alert list when a clearance/claim can't be submitted because
+// no workflow covers the person. At most once per person per 6 hours per
+// server, so retries don't flood the mailbox.
+const noRouteAlertedAt = new Map<string, number>();
+async function alertNoClearanceRoute(claim: any, isClaim: boolean, travelType: string | null) {
+  try {
+    const last = noRouteAlertedAt.get(claim.claimant_id) || 0;
+    if (Date.now() - last < 6 * 3600_000) return;
+    noRouteAlertedAt.set(claim.claimant_id, Date.now());
+    const who = (await query<{ full_name: string | null; email: string | null; role: string; department: string | null; company: string | null; section: string | null; team: string | null }>(
+      `SELECT u.full_name, u.email, u.role::text AS role, u.department, d.name AS company, s.name AS section, t.name AS team
+         FROM users u LEFT JOIN divisions d ON d.id = u.division_id LEFT JOIN sections s ON s.id = u.section_id LEFT JOIN teams t ON t.id = u.team_id
+        WHERE u.id = $1`,
+      [claim.claimant_id]
+    ))[0];
+    const kind = isClaim ? "travel claim" : "travel clearance";
+    const text = [
+      `${who?.full_name || "Someone"} tried to submit a ${kind} in FlowDesk, but no workflow covers them, so it was refused and kept as a draft.`,
+      ``,
+      `- Person: ${who?.full_name || "-"} (${who?.email || "no email"})`,
+      `- Role: ${who?.role || "-"}`,
+      `- Company: ${who?.company || "-"} / Division: ${who?.department || "-"} / Department: ${who?.section || "-"} / Section: ${who?.team || "-"}`,
+      `- Travel type: ${travelType || "-"}`,
+      `- Amount: ${Number(claim.claim_total || 0).toFixed(2)}`,
+      ``,
+      `Fix: in Workflow Builder add a ${isClaim ? "Claim Request or Clearance Request" : "Clearance Request"} workflow that covers this person's role and division, then ask them to submit again.`
+    ].join("\n");
+    for (const to of await adminAlertEmails()) {
+      await sendDirectMail({ to, subject: `FlowDesk: ${who?.full_name || "someone"} can't submit a ${kind} - no workflow covers them`, text });
+    }
+    logger.warn("claim_no_route", { claim_id: claim.id, claimant_id: claim.claimant_id, role: who?.role, division: who?.department });
+  } catch (error) {
+    logger.warn("claim_no_route_alert_failed", { claim_id: claim?.id, error: serializeError(error) });
+  }
+}
 
 // Generic workflow-driven approve/reject — used by clearances that follow a
 // dynamic workflow (e.g. "Travel Clearance DT") configured in the Workflow

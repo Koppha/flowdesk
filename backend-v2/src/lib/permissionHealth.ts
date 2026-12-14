@@ -122,6 +122,13 @@ export async function runPermissionHealthCheck(opts: { force?: boolean } = {}) {
   return { emailed: true, refs: refs.length };
 }
 
+// The admin alert list (Settings: permission health alert emails), shared by
+// other "something reaches no one" alerts such as a request with no route.
+export async function adminAlertEmails(): Promise<string[]> {
+  return ((await getStringSystemSetting(PERMISSION_HEALTH_EMAILS_KEY, DEFAULT_ALERT_EMAILS)) || DEFAULT_ALERT_EMAILS)
+    .split(/[,;\s]+/).map((e) => e.trim()).filter(Boolean);
+}
+
 export function startPermissionHealthCheck() {
   if (started) return;
   started = true;
