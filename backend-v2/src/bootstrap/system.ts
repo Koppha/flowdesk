@@ -9,6 +9,7 @@ import { ensureVendorContractsSchema } from "../modules/vendor-contracts/vendor-
 import { ensureEmployeeContractsSchema } from "../modules/employee-contracts/employee-contracts.routes.js";
 import { ensureServiceContractsSchema } from "../modules/service-contracts/service-contracts.schema.js";
 import { ensureChatSchema } from "../modules/chat/chat.routes.js";
+import { ensureAvatarSchema } from "../modules/avatars/avatars.routes.js";
 import { env } from "../config/env.js";
 import { ensureDepartmentGroups, ensureManagerTypesTable, ensureUserOrgColumns } from "../lib/departments.js";
 import { ensureTravelSchema } from "../lib/travel.js";
@@ -78,6 +79,8 @@ export async function bootstrapSystem() {
   await ensureEmployeeContractsSchema();
   await ensureAssistantSchema();
   await ensureServiceContractsSchema();
+  // Before Chat: its member lists read user_avatars.
+  await ensureAvatarSchema();
   await ensureChatSchema();
   await ensureSalariesSchema();
   await ensureReportingViewsSchema();

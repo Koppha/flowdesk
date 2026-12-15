@@ -24,6 +24,7 @@ import { changeCollabRouter } from "./modules/custom-requests/change-collab.rout
 import { raidRouter } from "./modules/raid/raid.routes.js";
 import { maintenanceRouter } from "./modules/maintenance/maintenance.routes.js";
 import { chatRouter } from "./modules/chat/chat.routes.js";
+import { avatarsRouter } from "./modules/avatars/avatars.routes.js";
 import { orgGapsRouter } from "./modules/admin/org-gaps.routes.js";
 import { brsRouter } from "./modules/brs/brs.routes.js";
 import { brsAdminRouter } from "./modules/brs/brs-admin.routes.js";
@@ -176,6 +177,8 @@ export function createApp() {
   app.use("/mobile-app/sign", mobileSignPageRouter);
   app.use("/mobile-app", mobileAppRouter);
   app.use("/pa-assignments", paAssignmentsRouter);
+  // Profile pictures (any signed-in person sees them; each sets their own).
+  app.use("/avatars", avatarsRouter);
   app.use("/ai", aiRouter);
   app.use("/search", searchRouter);
   // signatureVerifyRouter (public, no auth) must be registered before

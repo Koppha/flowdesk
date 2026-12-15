@@ -108,7 +108,7 @@ async function fetchBlob(path: string) {
   return res.blob();
 }
 
-export type ChatMember = { id: string; full_name: string | null; email: string | null; title: string | null; role: string; joined_at?: string; online?: boolean };
+export type ChatMember = { id: string; full_name: string | null; email: string | null; title: string | null; role: string; joined_at?: string; online?: boolean; avatar_v?: number | null };
 export type ChatConversation = {
   id: string; kind: "DIRECT" | "GROUP"; title: string | null; created_at: string; last_message_at: string; muted: boolean; my_role: string;
   members: ChatMember[]; unread: number;
@@ -243,6 +243,13 @@ export const api = {
   roles: () => req("/auth/roles"),
   updateFavoritePages: (favorite_pages: string[]) => req("/auth/me/favorites", { method: "PATCH", body: JSON.stringify({ favorite_pages }) }),
   updateMyProfileContact: (data: { phone: string }) => req("/auth/me/profile", { method: "PATCH", body: JSON.stringify(data) }),
+  // Profile picture (backend modules/avatars): cropped square and resized on the server.
+  setMyAvatar: (file: File) => {
+    const form = new FormData();
+    form.append("photo", file);
+    return req("/avatars/me", { method: "PUT", body: form }) as Promise<{ avatar_v: number }>;
+  },
+  removeMyAvatar: () => req("/avatars/me", { method: "DELETE" }) as Promise<{ avatar_v: null }>,
   verifyPassword: (password: string) => req("/auth/verify-password", { method: "POST", body: JSON.stringify({ password }) }),
   departments: () => req("/auth/departments"),
   departmentsByCompany: () => req("/auth/departments-by-company"),
@@ -291,6 +298,9 @@ export const api = {
   chatMarkRead: (id: string) => req(`/chat/conversations/${id}/read`, { method: "POST" }),
   chatDeleteMessage: (messageId: string) => req(`/chat/messages/${messageId}`, { method: "DELETE" }),
   chatAttachmentBlob: (attachmentId: string) => fetchBlob(`/chat/attachments/${attachmentId}`),
+  // Chat > Performance: the matrix (backend chat.performance.ts).
+  chatAdminPerformance: (days: number, level: "company" | "division" | "department" | "person") =>
+    req(`/chat/admin/performance?days=${days}&level=${level}`),
   chatAdminConversations: (userId: string) => req(`/chat/admin/conversations?userId=${encodeURIComponent(userId)}`) as Promise<any[]>,
   chatAdminExport: (id: string, reason: string) => postJsonForBlob(`/chat/admin/conversations/${id}/export`, { reason }),
   allCustomRequests: (typeCode: string) => req(`/custom-requests/all?type=${encodeURIComponent(typeCode)}`),

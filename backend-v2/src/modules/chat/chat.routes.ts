@@ -23,6 +23,8 @@ import { notifyChatUnread, notifyChatUrgent } from "../../lib/notifications.js";
 import { logger, serializeError } from "../../lib/logger.js";
 import { env } from "../../config/env.js";
 import { aiComplete } from "../../lib/aiCowriter.js";
+import { avatarVersionSql } from "../avatars/avatars.routes.js";
+import { getChatPerformance } from "./chat.performance.js";
 import { hasFeatureAccess } from "../../lib/auth.js";
 import { loadAiConfig, aiConfigured } from "../ai/ai-settings.js";
 import { flowdeskGeneralGuide } from "../ai/assistant.js";
@@ -186,6 +188,9 @@ async function listConversations(userId: string, onlyId?: string) {
             m.pinned_at, c.org_key IS NOT NULL AS is_org,
             (SELECT json_agg(json_build_object('id', u.id, 'full_name', u.full_name, 'email', u.email, 'title', u.title, 'role', cm.role,
                                                'joined_at', cm.joined_at,
+                                               'avatar_v', ${avatarVersionSql("u")},
+                                               -- One-to-one chats only: the phone's Call button (FlowDesk Mobile).
+                                               'phone', CASE WHEN c.kind = 'DIRECT' THEN NULLIF(btrim(u.phone), '') END,
                                                'online', COALESCE(p.last_seen_at > now() - make_interval(secs => ${ONLINE_WITHIN_SECONDS}), false))
                        ORDER BY u.full_name)
                FROM chat_members cm JOIN users u ON u.id = cm.user_id
@@ -1062,6 +1067,20 @@ chatRouter.put("/admin/settings", async (req: AuthedRequest, res, next) => {
     );
     const result = await syncChatOrgGroups();
     return res.json({ ok: true, autoGroups: levels, result });
+  } catch (err) { return next(err); }
+});
+
+// GET /chat/admin/performance?days=30&level=department - the performance
+// matrix (chat.performance.ts). Counts and reply times only, no content.
+chatRouter.get("/admin/performance", async (req: AuthedRequest, res, next) => {
+  try {
+    requireAdmin(req);
+    const p = z.object({
+      days: z.coerce.number().int().refine((d) => [7, 30, 90, 365].includes(d)).default(30),
+      level: z.enum(["company", "division", "department", "person"]).default("department")
+    }).safeParse(req.query);
+    if (!p.success) throw badRequest("Choose a period (7, 30, 90 or 365 days) and a level");
+    return res.json(await getChatPerformance(p.data.days, p.data.level));
   } catch (err) { return next(err); }
 });
 

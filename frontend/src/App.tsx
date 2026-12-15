@@ -41,6 +41,7 @@ import PdfDesigner from "./PdfDesigner";
 import MobileAppConfig from "./MobileAppConfig";
 import AiAssistantSettings from "./AiAssistantSettings";
 import GetTheApp from "./GetTheApp";
+import ProfilePhotoSetting from "./shared/ProfilePhotoSetting";
 import { MfaAdmin, MfaSettings, MfaSignIn, type MfaStep } from "./auth/Mfa";
 import MobileReleaseTip from "./components/MobileReleaseTip";
 import DataCleanup from "./DataCleanup";
@@ -9561,6 +9562,10 @@ export default function App() {
                   open={profileAccordionOpen}
                   onToggle={() => setProfileAccordionOpen((current) => !current)}
                 >
+                  {profile?.id && (
+                    <ProfilePhotoSetting userId={profile.id} name={profile.full_name || ""} avatarV={profile.avatar_v ?? null}
+                      onChange={(v) => setProfile((p: any) => ({ ...p, avatar_v: v }))} />
+                  )}
                   <div>Name and Surname: {profile?.full_name || "—"}</div>
                   <div>Division: {profile?.department || "—"}</div>
                   <div>Employment Type: {fmtEmploymentType(employmentType)}</div>
@@ -9594,7 +9599,7 @@ export default function App() {
                     >
                       {savingPhone ? "Saving…" : "Save"}
                     </button>
-                    <span style={{ fontSize: 11, color: "var(--muted)" }}>Used to send you FlowDesk notifications by SMS, and for standby rosters.</span>
+                    <span style={{ fontSize: 11, color: "var(--muted)" }}>Used to send you FlowDesk notifications by SMS, for standby rosters, and for the Call button in one-to-one chats.</span>
                   </div>
                 </SettingsAccordion>
 

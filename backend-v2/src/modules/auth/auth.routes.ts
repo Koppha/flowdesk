@@ -18,6 +18,7 @@ import { generateDelegationReference, getDelegationRequestTypes, setDelegationRe
 import { reassignPendingRequestsForMovedEmployee, syncApproverTitleForPendingSteps } from "../../lib/approvalReassignment.js";
 import { ensurePushTokensSchema, getNotificationPrefs, removeMobilePushToken, saveMobilePushToken, setNotificationPrefs } from "../../lib/pushTokens.js";
 import { clientInfo, ensureMobileAppEventsSchema, recordMobileAppEvent } from "../../lib/mobileAppEvents.js";
+import { avatarVersionSql } from "../avatars/avatars.routes.js";
 
 const ACCOUNT_DEACTIVATED = "Your FlowDesk account has been deactivated. Contact your administrator.";
 
@@ -620,13 +621,14 @@ authRouter.get("/me", async (req: AuthedRequest, res, next) => {
         favorite_pages: string[] | null;
         phone: string | null;
         is_compensation_finance: boolean | null;
+        avatar_v: string | null;
       }>(
         `SELECT u.id, u.email, u.role, u.full_name, u.employee_no, u.department, u.title,
                 u.division_id, dv.name AS division_name,
                 u.section_id, s.name AS section_name,
                 u.team_id, t.name AS team_name,
                 u.employment_type, u.profile_completed, u.is_active, u.favorite_pages, u.phone,
-                s.is_compensation_finance
+                s.is_compensation_finance, ${avatarVersionSql("u")} AS avatar_v
            FROM users u
            LEFT JOIN divisions dv ON dv.id = u.division_id
            LEFT JOIN sections s ON s.id = u.section_id
@@ -644,6 +646,8 @@ authRouter.get("/me", async (req: AuthedRequest, res, next) => {
       // modules (e.g. Attendance) don't need a bespoke access-check endpoint.
       is_compensation_finance: user.role === "ADMIN" || Boolean(user.is_compensation_finance),
       favorite_pages: user.favorite_pages ?? [],
+      // Profile picture: GET /avatars/:id?v=avatar_v (null = none).
+      avatar_v: user.avatar_v == null ? null : Number(user.avatar_v),
       groups,
       profile_completed: isProfileComplete(user)
     });

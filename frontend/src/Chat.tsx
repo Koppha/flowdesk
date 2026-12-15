@@ -7,8 +7,10 @@
 // @mentions, recall within 24 h, reactions, pinned chats, an org directory
 // with online dots, and automatic Division/Department/Section groups.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, BellOff, Bell, BellRing, Building2, ChevronDown, ChevronRight, Download, FileText, Languages, LogOut, MessageSquarePlus, Paperclip, Pencil, Pin, PinOff, Reply, Search, Send, Settings, Smile, Sparkles, Undo2, UserPlus, Users, X, ShieldCheck } from "lucide-react";
+import { ArrowLeft, BellOff, Bell, BellRing, Building2, ChevronDown, ChevronRight, Download, FileText, Gauge, Languages, LogOut, MessageSquarePlus, Paperclip, Pencil, Pin, PinOff, Reply, Search, Send, Settings, Smile, Sparkles, Undo2, UserPlus, Users, X, ShieldCheck } from "lucide-react";
 import AiAssistant from "./components/AiAssistant";
+import { useAvatarSrc } from "./shared/useAvatar";
+import ChatPerformance from "./ChatPerformance";
 import Swal from "sweetalert2";
 import { api, type ChatConversation, type ChatMessage, type ChatFile, type ChatRead, type ChatDirectoryPerson } from "./api";
 
@@ -69,10 +71,12 @@ function preview(c: ChatConversation, me: string) {
   return `${who}${m.body || (m.files ? `📎 ${m.files} file${m.files === 1 ? "" : "s"}` : "")}`;
 }
 
-function Avatar({ name, group, org, online, size = 38 }: { name: string | null; group?: boolean; org?: boolean; online?: boolean; size?: number }) {
+function Avatar({ name, group, org, online, size = 38, userId, avatarV }: { name: string | null; group?: boolean; org?: boolean; online?: boolean; size?: number; userId?: string | null; avatarV?: number | null }) {
+  // A person's profile picture when they have one, otherwise their initials.
+  const photo = useAvatarSrc(group || org ? null : userId, avatarV);
   return (
     <div style={{ position: "relative", width: size, height: size, borderRadius: "50%", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", background: org ? "#fef3c7" : group ? "#ecfdf5" : "#eff6ff", color: org ? "#b45309" : group ? "#047857" : "#1d4ed8", fontWeight: 700, fontSize: size * 0.36 }}>
-      {org ? <Building2 size={size * 0.45} /> : group ? <Users size={size * 0.45} /> : initials(name)}
+      {org ? <Building2 size={size * 0.45} /> : group ? <Users size={size * 0.45} /> : photo ? <img src={photo} alt="" style={{ width: size, height: size, borderRadius: "50%", objectFit: "cover" }} /> : initials(name)}
       {online && <span title="Online" style={{ position: "absolute", right: 0, bottom: 0, width: Math.max(8, size * 0.26), height: Math.max(8, size * 0.26), borderRadius: "50%", background: "#22c55e", border: "2px solid var(--surface)" }} />}
     </div>
   );
@@ -490,7 +494,7 @@ export default function Chat({ me, onUnreadChange, onAiDraftSaved, onAiOpenDraft
   /** Passed to the private assistant chat (the AI Assistant can save drafts). */
   onAiDraftSaved?: () => void; onAiOpenDraft?: (kind: string, id: string) => void;
 }) {
-  const [tab, setTab] = useState<"CHATS" | "DIRECTORY" | "RECORDS" | "SETTINGS">("CHATS");
+  const [tab, setTab] = useState<"CHATS" | "DIRECTORY" | "RECORDS" | "SETTINGS" | "PERFORMANCE">("CHATS");
   const [convs, setConvs] = useState<ChatConversation[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -801,7 +805,7 @@ export default function Chat({ me, onUnreadChange, onAiDraftSaved, onAiOpenDraft
               <button key={c.id} type="button" onClick={() => { setUnreadAtOpen(c.unread || 0); setActiveId(c.id); }}
                 style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", padding: "10px 12px", border: "none", borderBottom: "1px solid var(--border)", cursor: "pointer",
                   background: c.id === activeId ? "var(--surface-soft)" : c.pinned_at ? "rgba(148,163,184,.08)" : "transparent", color: "var(--text)" }}>
-                <Avatar name={convName(c, me.userId)} group={c.kind === "GROUP"} org={c.is_org} online={other?.online} />
+                <Avatar name={convName(c, me.userId)} group={c.kind === "GROUP"} org={c.is_org} online={other?.online} userId={other?.id} avatarV={other?.avatar_v} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "center" }}>
                     <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
@@ -849,7 +853,10 @@ export default function Chat({ me, onUnreadChange, onAiDraftSaved, onAiOpenDraft
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", borderBottom: "1px solid var(--border)" }}>
         {narrow && <button type="button" onClick={() => setActiveId(null)} aria-label="Back" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--text)", display: "flex" }}><ArrowLeft size={18} /></button>}
-        <Avatar name={convName(active, me.userId)} group={active.kind === "GROUP"} org={active.is_org} online={active.kind === "DIRECT" ? active.members.find((m) => m.id !== me.userId)?.online : undefined} size={34} />
+        {(() => {
+          const other = active.kind === "DIRECT" ? active.members.find((m) => m.id !== me.userId) : undefined;
+          return <Avatar name={convName(active, me.userId)} group={active.kind === "GROUP"} org={active.is_org} online={other?.online} userId={other?.id} avatarV={other?.avatar_v} size={34} />;
+        })()}
         <button type="button" onClick={() => setShowPeople(!showPeople)} style={{ flex: 1, minWidth: 0, textAlign: "left", border: "none", background: "transparent", cursor: "pointer", color: "var(--text)", padding: 0 }}>
           <div style={{ fontWeight: 700, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{convName(active, me.userId)}</div>
           <div style={{ fontSize: 12, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{convSub(active, me.userId)}{active.kind === "GROUP" ? " · see who" : ""}</div>
@@ -1038,11 +1045,13 @@ export default function Chat({ me, onUnreadChange, onAiDraftSaved, onAiOpenDraft
         <div className="ep-tabs" style={{ margin: 0 }}>
           <a href="#" className={`ep-tab ${tab === "CHATS" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("CHATS"); }}><MessageSquarePlus size={14} /> My chats</a>
           <a href="#" className={`ep-tab ${tab === "DIRECTORY" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("DIRECTORY"); }}><Building2 size={14} /> Directory</a>
+          {me.role === "ADMIN" && <a href="#" className={`ep-tab ${tab === "PERFORMANCE" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("PERFORMANCE"); }}><Gauge size={14} /> Performance</a>}
           {me.role === "ADMIN" && <a href="#" className={`ep-tab ${tab === "SETTINGS" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("SETTINGS"); }}><Settings size={14} /> Chat settings</a>}
           {me.role === "ADMIN" && <a href="#" className={`ep-tab ${tab === "RECORDS" ? "active" : ""}`} onClick={(e) => { e.preventDefault(); setTab("RECORDS"); }}><ShieldCheck size={14} /> Chat records</a>}
         </div>
       </div>
-      {tab === "RECORDS" && me.role === "ADMIN" ? <ChatRecords />
+      {tab === "PERFORMANCE" && me.role === "ADMIN" ? <ChatPerformance />
+        : tab === "RECORDS" && me.role === "ADMIN" ? <ChatRecords />
         : tab === "SETTINGS" && me.role === "ADMIN" ? <ChatSettings />
         : tab === "DIRECTORY" ? <Directory me={me.userId} onOpen={openDirect} />
         : (
