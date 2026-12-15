@@ -19,7 +19,7 @@ import {
   createSignableDocument, getSignableDocument, getSignableDocumentByCode,
   listSignableDocumentsForUser, listPlacementsForDocument, addSignaturePlacement,
   rejectSignableDocument, addTextToDocument, finishSignableDocument, addTickToDocument,
-  undoLastEdit, undoableEditCount, deleteSignableDocument, assertCanSeeDocument, listDocumentComments, addDocumentComment,
+  undoLastEdit, undoableEditCount, deleteSignableDocument, assertCanSeeDocument, listDocumentComments, addDocumentComment, updateDocumentSigners,
   listMyDocuments, type MyDocumentsState
 } from "./signatures.service.js";
 import { getSigningPerformance, getMySigningPerformance } from "./signatures.performance.js";
@@ -359,6 +359,7 @@ signaturesRouter.get("/documents/:id", async (req: AuthedRequest, res, next) => 
       closedByName: doc.closed_by_id ? (await query<{ full_name: string | null }>(`SELECT full_name FROM users WHERE id = $1`, [doc.closed_by_id]))[0]?.full_name ?? null : null,
       canFinish: doc.status === "OPEN" && chain.length === 0 && (doc.created_by_id === req.user!.userId || req.user!.role === "ADMIN"),
       canDelete: doc.status !== "DELETED" && (doc.created_by_id === req.user!.userId || req.user!.role === "ADMIN"),
+      canEditSigners: doc.status === "OPEN" && (doc.created_by_id === req.user!.userId || req.user!.role === "ADMIN"),
       canUndo: doc.status === "OPEN" && (await undoableEditCount(doc, req.user!.userId)) > 0,
       placements: placements.map((p) => ({
         id: p.id, signerName: p.signer_name, authorityName: p.authority_name,
@@ -415,6 +416,20 @@ signaturesRouter.post("/documents/:id/reject", async (req: AuthedRequest, res, n
     await ensureSignaturesSchema();
     await rejectSignableDocument({ documentId: req.params.id, signerId: req.user!.userId, signerName: req.user!.fullName || "Unknown", comment: parsed.data.comment });
     return res.json({ ok: true });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Change who still has to sign (sender or an administrator, while open).
+const SignersSchema = z.object({ approverIds: z.array(z.string().uuid()).max(30) });
+signaturesRouter.put("/documents/:id/signers", async (req: AuthedRequest, res, next) => {
+  try {
+    const parsed = SignersSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest("Choose the signers");
+    await ensureSignaturesSchema();
+    const doc = await updateDocumentSigners(req.params.id, { userId: req.user!.userId, role: req.user!.role, fullName: req.user!.fullName || null }, parsed.data.approverIds);
+    return res.json({ ok: true, status: doc.status, currentStepOrder: doc.current_step_order });
   } catch (err) {
     return next(err);
   }

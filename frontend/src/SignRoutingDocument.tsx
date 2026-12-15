@@ -66,6 +66,7 @@ type DocDetail = {
   closedByName?: string | null;
   canFinish?: boolean;
   canDelete?: boolean;
+  canEditSigners?: boolean;
   canUndo?: boolean;
 };
 
@@ -125,6 +126,10 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
   const [commentDraft, setCommentDraft] = useState("");
   const [sendingComment, setSendingComment] = useState(false);
   const [signComment, setSignComment] = useState("");
+  // Editing who still has to sign (sender or an administrator): the ids of
+  // everyone from the current step on, in order; null = not editing.
+  const [editSigners, setEditSigners] = useState<string[] | null>(null);
+  const [savingSigners, setSavingSigners] = useState(false);
   const [rejecting, setRejecting] = useState(false);
 
   const [myDocs, setMyDocs] = useState<any[]>([]);
@@ -476,6 +481,35 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
     api.signableDocumentComments(doc.id).then((r) => { if (!cancelled) setComments(r.items || []); }).catch(() => { if (!cancelled) setComments([]); });
     return () => { cancelled = true; };
   }, [doc]);
+
+  // Switching to another document closes the signer editor.
+  useEffect(() => { setEditSigners(null); }, [doc?.id]);
+
+  function startEditSigners() {
+    if (!doc) return;
+    const chain = doc.approvalChain || [];
+    const from = chain.length ? doc.currentStepOrder : 0;
+    setEditSigners(chain.slice(from).map((s) => s.approverId));
+  }
+
+  async function saveSigners() {
+    if (!doc || !editSigners) return;
+    const ids = editSigners.filter(Boolean);
+    if (editSigners.some((id) => !id)) { void Swal.fire({ icon: "warning", title: "Choose a person for every row, or remove the empty row" }); return; }
+    const alreadySigned = (doc.approvalChain || []).slice(0, doc.approvalChain?.length ? doc.currentStepOrder : 0).length;
+    if (!ids.length && !alreadySigned) { void Swal.fire({ icon: "warning", title: "Add at least one signer" }); return; }
+    setSavingSigners(true);
+    try {
+      await api.updateSignableDocumentSigners(doc.id, ids);
+      setEditSigners(null);
+      await refreshCurrentDocument();
+      await loadMyDocs();
+      const first = chainDirectory.find((u) => u.id === ids[0])?.full_name;
+      void Swal.fire({ icon: "success", title: "Signers updated", text: first ? `${first} has been told it's their turn to sign.` : "Saved." });
+    } catch (e: any) {
+      void Swal.fire({ icon: "error", title: "Couldn't change the signers", text: e?.message || "" });
+    } finally { setSavingSigners(false); }
+  }
 
   async function sendComment() {
     if (!doc || !commentDraft.trim() || sendingComment) return;
@@ -1288,6 +1322,54 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
                 </div>
                 ))}
               </div>
+              {doc?.canEditSigners && editSigners === null && (
+                !hasChain ? (
+                  <div style={{ marginTop: 14, padding: "10px 12px", borderRadius: 8, background: "#fffbeb", border: "1px solid #fde68a", fontSize: 12.5, color: "#92400e" }}>
+                    Nobody has been asked to sign this document, so nobody has been notified - only people you share the link with can sign it.
+                    <div style={{ marginTop: 8 }}>
+                      <button type="button" onClick={startEditSigners} style={{ padding: "6px 12px", border: "none", borderRadius: 7, background: "#1d4ed8", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                        <Users size={12} /> Add signers
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 14, display: "flex", justifyContent: "flex-end" }}>
+                    <button type="button" onClick={startEditSigners} style={{ padding: "4px 10px", border: "1px solid var(--border)", borderRadius: 7, background: "var(--surface-soft)", color: "var(--text)", cursor: "pointer", fontSize: 12 }}>
+                      <Users size={12} /> Edit signers
+                    </button>
+                  </div>
+                )
+              )}
+              {doc && editSigners !== null && (
+                <div style={{ marginTop: 14, padding: 12, borderRadius: 8, border: "1px solid #bfdbfe", background: "#eff6ff" }}>
+                  <div style={{ fontWeight: 600, fontSize: 12.5, marginBottom: 6 }}>Signers, in order</div>
+                  {(doc.approvalChain || []).slice(0, doc.approvalChain?.length ? doc.currentStepOrder : 0).map((s, i) => (
+                    <div key={`done-${i}`} style={{ fontSize: 12, color: "var(--muted)", display: "flex", gap: 6, alignItems: "center", marginBottom: 4 }}>
+                      <CheckCircle2 size={13} color="#059669" /> {i + 1}. {s.approverName} - signed, can't be changed
+                    </div>
+                  ))}
+                  {editSigners.map((id, i) => {
+                    const n = (doc.approvalChain?.length ? doc.currentStepOrder : 0) + i + 1;
+                    return (
+                      <div key={`edit-${i}`} style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 6 }}>
+                        <span style={{ fontSize: 12, width: 18 }}>{n}.</span>
+                        <div style={{ flex: 1 }}><ApproverCombobox users={chainDirectory} value={id} onChange={(v) => setEditSigners(editSigners.map((x, j) => (j === i ? v : x)))} /></div>
+                        <button type="button" title="Move up" disabled={i === 0} onClick={() => { const a = [...editSigners]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; setEditSigners(a); }} style={{ border: "none", background: "transparent", cursor: "pointer" }}><ArrowUp size={14} /></button>
+                        <button type="button" title="Move down" disabled={i === editSigners.length - 1} onClick={() => { const a = [...editSigners]; [a[i + 1], a[i]] = [a[i], a[i + 1]]; setEditSigners(a); }} style={{ border: "none", background: "transparent", cursor: "pointer" }}><ArrowDown size={14} /></button>
+                        <button type="button" title="Remove" onClick={() => setEditSigners(editSigners.filter((_, j) => j !== i))} style={{ border: "none", background: "transparent", cursor: "pointer", color: "#dc2626" }}><Trash2 size={14} /></button>
+                      </div>
+                    );
+                  })}
+                  <button type="button" onClick={() => setEditSigners([...editSigners, ""])} style={{ padding: "4px 10px", border: "1px dashed #93c5fd", borderRadius: 7, background: "transparent", color: "#1d4ed8", cursor: "pointer", fontSize: 12, marginBottom: 8 }}>
+                    <Plus size={12} /> Add a signer
+                  </button>
+                  <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 8 }}>Each person signs in this order. The first one is told it's their turn as soon as you save.</div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button type="button" onClick={() => void saveSigners()} disabled={savingSigners} style={{ padding: "6px 12px", border: "none", borderRadius: 7, background: "#1d4ed8", color: "#fff", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{savingSigners ? "Saving…" : "Save signers"}</button>
+                    <button type="button" onClick={() => setEditSigners(null)} disabled={savingSigners} style={{ padding: "6px 12px", border: "1px solid var(--border)", borderRadius: 7, background: "var(--surface-soft)", color: "var(--text)", cursor: "pointer", fontSize: 12 }}>Cancel</button>
+                  </div>
+                </div>
+              )}
               {hasChain ? (
                 <div style={{ marginTop: 14 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 12, color: "var(--text)", marginBottom: 6 }}>

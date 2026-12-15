@@ -687,6 +687,57 @@ export async function deleteSignableDocument(documentId: string, actor: { userId
 // once it reaches their step (or after they've signed). The creator and
 // admins always can; once completed, everyone on the route can. Documents
 // with no route are open to anyone with the link, as before.
+// ── Editing the signers ─────────────────────────────────────────────────
+// The sender (or an administrator) can change who still has to sign while
+// the document is open: add, remove or reorder everyone from the current
+// step on. People who already signed stay exactly as they are. A document
+// sent with no signers ("anyone with the link") becomes a routed one.
+// Whoever's turn it is afterwards is told (unless it's the sender).
+export async function updateDocumentSigners(documentId: string, actor: { userId: string; role: string; fullName: string | null }, approverIds: string[]) {
+  const doc = await getSignableDocument(documentId);
+  if (doc.status !== "OPEN") throw badRequest(doc.status === "COMPLETED" ? "This document is finished - its signers can't be changed." : doc.status === "REJECTED" ? "This document was rejected - send it again to new signers." : "This document can't be changed.");
+  if (actor.role !== "ADMIN" && doc.created_by_id !== actor.userId) throw forbidden("Only the person who sent this document can change its signers.");
+  const chain: RoutingChainStep[] = Array.isArray(doc.approval_chain) ? doc.approval_chain : [];
+  const keep = chain.slice(0, chain.length ? doc.current_step_order : 0);
+  if (approverIds.length > 30) throw badRequest("A document can have at most 30 signers.");
+  for (let i = 1; i < approverIds.length; i++) if (approverIds[i] === approverIds[i - 1]) throw badRequest("The same person can't sign twice in a row.");
+  const users = approverIds.length
+    ? await query<{ id: string; full_name: string | null }>(`SELECT id, full_name FROM users WHERE id = ANY($1::uuid[]) AND is_active = true`, [approverIds])
+    : [];
+  const byId = new Map(users.map((u) => [u.id, u.full_name || "Unknown"]));
+  const missing = approverIds.filter((id) => !byId.has(id));
+  if (missing.length) throw badRequest("One or more of the chosen signers isn't an active FlowDesk user.");
+  if (!keep.length && !approverIds.length && !chain.length) throw badRequest("Add at least one signer.");
+  // Removing everyone still to sign after some have signed completes it.
+  const pending: RoutingChainStep[] = approverIds.map((id) => ({ approver_id: id, approver_name: byId.get(id)!, status: "PENDING", comment: null, acted_at: null }));
+  const nextChain = [...keep, ...pending];
+  const nextStep = keep.length;
+  const complete = nextChain.length > 0 && nextStep >= nextChain.length;
+  const before = chain.map((c) => c.approver_name);
+  await query(
+    `UPDATE signable_documents SET approval_chain = $2, current_step_order = $3, status = $4, updated_at = now(),
+            closed_at = CASE WHEN $4 = 'COMPLETED' THEN now() ELSE closed_at END
+      WHERE id = $1 AND status = 'OPEN'`,
+    [documentId, JSON.stringify(nextChain), nextStep, complete ? "COMPLETED" : "OPEN"]
+  );
+  await query(
+    `INSERT INTO audit_log (actor_id, action, entity_type, entity_id, before_json, after_json) VALUES ($1, 'SIGNABLE_DOCUMENT_SIGNERS_CHANGED', 'SIGNABLE_DOCUMENT', $2, $3, $4)`,
+    [actor.userId, documentId, JSON.stringify({ signers: before }), JSON.stringify({ signers: nextChain.map((c) => c.approver_name) })]
+  );
+  const names = pending.map((p) => p.approver_name).join(", ");
+  await query(
+    `INSERT INTO signable_document_comments (document_id, author_id, kind, body, step_order) VALUES ($1, $2, 'COMMENT', $3, $4)`,
+    [documentId, actor.userId, pending.length ? `Signers still to sign changed to: ${names}.` : "Removed everyone still to sign.", nextStep]
+  );
+  // The person whose turn it is now is told - unless they were already the
+  // current signer before the change (they have it already).
+  const wasCurrent = chain.length ? chain[doc.current_step_order]?.approver_id : null;
+  if (!complete && pending.length && pending[0].approver_id !== wasCurrent) {
+    await notifyStepApprover({ ...doc, approval_chain: nextChain, current_step_order: nextStep }, nextChain, nextStep);
+  }
+  return getSignableDocument(documentId);
+}
+
 // ── Comments ────────────────────────────────────────────────────────────
 export async function listDocumentComments(documentId: string) {
   return query<{ id: string; author_id: string | null; author_name: string | null; kind: string; body: string; step_order: number | null; created_at: string }>(

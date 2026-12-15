@@ -1159,6 +1159,9 @@ export const api = {
   }) => req(`/signatures/documents/${id}/sign`, { method: "POST", body: JSON.stringify(data) }),
   // Comments on a document: everyone who can see it reads them; signers and
   // the sender add them while it's open, whether they sign or not.
+  // Change who still has to sign an open document (sender or an administrator).
+  updateSignableDocumentSigners: (id: string, approverIds: string[]) =>
+    req(`/signatures/documents/${id}/signers`, { method: "PUT", body: JSON.stringify({ approverIds }) }),
   signableDocumentComments: (id: string) =>
     req(`/signatures/documents/${id}/comments`) as Promise<{ items: SignDocComment[] }>,
   addSignableDocumentComment: (id: string, body: string) =>
