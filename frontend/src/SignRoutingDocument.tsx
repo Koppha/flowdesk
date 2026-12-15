@@ -585,6 +585,29 @@ export default function SignRoutingDocument({ openId }: { openId?: string | null
     const chain = chainDraft.filter((s) => s.approverId);
     if (chainDraft.some((s) => !s.approverId)) { setDocError("Every approval step needs an approver selected (or remove the empty row)."); return; }
     if (signFirst && chain.length === 0) { setDocError("Add at least one approver to send it to after you sign."); return; }
+    // No signers means nobody is notified - only people the sender shares the
+    // link with can sign. Several documents went out that way with the
+    // signer's position typed as the title (Dec 2026), so ask first.
+    if (chain.length === 0) {
+      const choice = await Swal.fire({
+        icon: "warning",
+        title: "Send without signers?",
+        html: `<div style="font-size:13.5px;text-align:left">You haven't added anyone to sign <b>${newTitle.trim().replace(/</g, "&lt;")}</b>.<br><br>`
+          + `Nobody will be notified. Only people you share the link with can sign it, in any order.<br><br>`
+          + `To send it to someone, choose <b>Add signers</b> and pick them under the approval route.</div>`,
+        showCancelButton: true,
+        reverseButtons: true,
+        confirmButtonText: "Send without signers",
+        cancelButtonText: "Add signers",
+        confirmButtonColor: "#64748b",
+        cancelButtonColor: "#1d4ed8",
+        focusCancel: true
+      });
+      if (!choice.isConfirmed) {
+        if (choice.dismiss === Swal.DismissReason.cancel && chainDraft.length === 0) addChainStep();
+        return;
+      }
+    }
     setCreating(true);
     try {
       const form = new FormData();
