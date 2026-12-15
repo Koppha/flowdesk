@@ -1,6 +1,8 @@
 export type RaidDocType = "BRS" | "CHANGE_REQUEST" | "COMPUTER_REQUEST";
 export type CrPeopleEntry = { type: string; id?: string | null; name?: string | null; permissions?: string[] };
 
+export type IosInstallLink = { url: string; kind: "TESTFLIGHT" | "APP_STORE"; qrDataUrl: string };
+
 export const API = (import.meta.env.VITE_API as string) || window.location.origin;
 
 export function getToken() {
@@ -660,6 +662,11 @@ export const api = {
     form.append("platform", "ANDROID");
     return req("/mobile-app", { method: "POST", body: form });
   },
+  // iPhone install link (TestFlight or App Store) shown on Get the App; ADMIN sets it.
+  mobileAppIosLink: () => req("/mobile-app/ios") as Promise<{ link: IosInstallLink | null }>,
+  setMobileAppIosLink: (url: string) =>
+    req("/mobile-app/ios", { method: "PUT", body: JSON.stringify({ url }) }) as Promise<{ link: IosInstallLink | null }>,
+  mobileAppIosOpened: () => req("/mobile-app/ios/opened", { method: "POST" }).catch(() => {}),
   addRequestTypePermission: (id: string, data: any) => req(`/request-types/${id}/permissions`, { method: "POST", body: JSON.stringify(data) }),
   removeRequestTypePermission: (id: string, permId: string) => req(`/request-types/${id}/permissions/${permId}`, { method: "DELETE" }),
 

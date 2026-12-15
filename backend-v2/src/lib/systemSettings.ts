@@ -10,6 +10,10 @@ export const SYSTEM_SETTING_KEYS = {
   // JSON-encoded ordered array of { key: "home"|"inbox"|"profile", enabled }
   // - which tabs FlowDesk Mobile's bottom tab bar shows, and in what order.
   mobileAppTabs: "mobile_app_tabs",
+  // The iPhone install link "Get the App" shows (a TestFlight public link or
+  // the App Store listing) - iPhones can't install a file from the portal the
+  // way Android installs the APK. Set by an admin on Get the App.
+  mobileAppIosInstallUrl: "mobile_app_ios_install_url",
   standbyCompensableRatePct: "standby_compensable_rate_pct",
   standbyDefaultHourlyRate: "standby_default_hourly_rate",
   standbyCalloutRateWeekdayPct: "standby_callout_rate_weekday_pct",
