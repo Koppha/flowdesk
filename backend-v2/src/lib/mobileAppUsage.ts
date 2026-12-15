@@ -15,7 +15,7 @@ const FLUSH_MS = 30_000;
 export const ONLINE_WINDOW_MINUTES = 5;
 
 let schemaReady: Promise<void> | null = null;
-function ensureSchema() {
+export function ensureMobileUsageSchema() {
   schemaReady ??= (async () => {
     await query(`
       CREATE TABLE IF NOT EXISTS mobile_app_usage (
@@ -109,13 +109,13 @@ async function flushDevices() {
 }
 
 async function flush() {
-  await ensureSchema().catch(() => {});
+  await ensureMobileUsageSchema().catch(() => {});
   await flushDevices();
   if (!pending.size) return;
   const batch = [...pending.entries()];
   pending.clear();
   try {
-    await ensureSchema();
+    await ensureMobileUsageSchema();
     // "day" is the Lesotho calendar day, so the daily numbers match people's days.
     await query(
       `INSERT INTO mobile_app_usage (user_id, day, requests, last_seen)
@@ -150,7 +150,7 @@ export type MobileUsage = {
 
 export async function getMobileUsage(): Promise<MobileUsage> {
   await flush();
-  await ensureSchema();
+  await ensureMobileUsageSchema();
   const [online, [today], perUser, latestDevices] = await Promise.all([
     query<{ user_id: string; full_name: string | null; last_seen: string }>(
       `SELECT g.user_id, u.full_name, g.last_seen

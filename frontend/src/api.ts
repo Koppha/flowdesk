@@ -654,7 +654,9 @@ export const api = {
   mobileAppAnalytics: () => req("/mobile-app/analytics"),
   // Downloads or logins, 10 a page, newest first, optionally by name.
   mobileAppEvents: (type: "download" | "login", page: number, q: string) =>
-    req(`/mobile-app/analytics/events?type=${type}&page=${page}&pageSize=10${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""}`) as Promise<{ total: number; page: number; pageSize: number; items: { createdAt: string; fullName: string | null; version: string | null }[] }>,
+    req(`/mobile-app/analytics/events?type=${type}&page=${page}&pageSize=10${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""}`) as Promise<{ total: number; page: number; pageSize: number; items: { createdAt: string; fullName: string | null; version: string | null; platform: string | null }[] }>,
+  // Analytics > Platforms & adoption (backend lib/mobileAppPerformance.ts).
+  mobileAppPerformance: (days: number, level: string) => req(`/mobile-app/analytics/performance?days=${days}&level=${level}`),
   uploadMobileAppApk: (file: File, version: string) => {
     const form = new FormData();
     form.append("file", file);

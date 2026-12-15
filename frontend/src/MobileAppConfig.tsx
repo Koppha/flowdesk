@@ -6,6 +6,7 @@ import { Pager, SearchBox, usePaging } from "./shared/RowList";
 import { BarChart3, Bell, ChevronDown, ChevronUp, GripVertical, Home, Inbox, LayoutGrid, MessageCircle, PanelBottom, Smartphone, User } from "lucide-react";
 // The mobile app's own icon (FlowDesk Mobile assets/icon.png, 256 px copy).
 import appIcon from "./assets/mobileAppIcon.png";
+import MobileAppPerformance from "./MobileAppPerformance";
 
 type ModuleKey = "advances" | "clearances" | "createAdvance" | "createClearance" | "overtime" | "standby" | "customProcesses" | "signADocument" | "maintenance" | "myTeam" | "delegation";
 type Modules = Record<ModuleKey, boolean>;
@@ -119,10 +120,14 @@ function PeopleTable({ users }: { users: AppUser[] }) {
 
 // Downloads or logins from the server, 10 a page, with a name search. The
 // analytics summary's latest rows show until the first page arrives.
-function EventList({ type, title, latest }: { type: "download" | "login"; title: string; latest: { createdAt: string; fullName: string | null; version?: string | null }[] }) {
+// Downloads: "iPhone" for a tap on Install on iPhone, "Android" for the APK
+// (downloads from before iPhone support carry no platform - all APKs).
+const downloadPlatform = (p: string | null | undefined) => (p === "IOS" ? "iPhone" : "Android");
+
+function EventList({ type, title, latest }: { type: "download" | "login"; title: string; latest: { createdAt: string; fullName: string | null; version?: string | null; platform?: string | null }[] }) {
   const [page, setPage] = useState(1);
   const [q, setQ] = useState("");
-  const [data, setData] = useState<{ total: number; items: { createdAt: string; fullName: string | null; version: string | null }[] } | null>(null);
+  const [data, setData] = useState<{ total: number; items: { createdAt: string; fullName: string | null; version: string | null; platform?: string | null }[] } | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
@@ -147,7 +152,7 @@ function EventList({ type, title, latest }: { type: "download" | "login"; title:
         {rows.length === 0 && <div style={{ padding: 12, fontSize: 12.5, color: "var(--muted)" }}>{q ? "Nobody matches the search" : "None yet"}</div>}
         {rows.map((d, i) => (
           <div key={`${d.createdAt}-${i}`} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "8px 12px", borderTop: i > 0 ? "1px solid var(--border)" : undefined, fontSize: 12.5 }}>
-            <span>{d.fullName || "Unknown"}{d.version ? ` · v${d.version}` : ""}</span>
+            <span>{d.fullName || "Unknown"}{type === "download" ? ` · ${downloadPlatform(d.platform)}` : ""}{d.version ? ` · v${d.version}` : ""}</span>
             <span style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>{new Date(d.createdAt).toLocaleString()}</span>
           </div>
         ))}
@@ -892,6 +897,7 @@ export default function MobileAppConfig({ isAdmin }: { isAdmin?: boolean }) {
               <p style={{ margin: "0 0 16px", fontSize: 12.5, color: "var(--muted)" }}>
                 Who uses the mobile app: password sign-ins plus every open or unlock (fingerprint, face or PIN), counted once per person per 15 minutes. Web use is not included.
               </p>
+              <MobileAppPerformance />
               {!analytics ? (
                 <p style={{ fontSize: 13, color: "var(--muted)" }}>Loading…</p>
               ) : (

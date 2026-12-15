@@ -90,7 +90,7 @@ export type MobileAppAnalytics = {
   /** App version each person last used, counted. */
   versions: { version: string; users: number }[];
   users: MobileAppUserRow[];
-  recentDownloads: { createdAt: string; fullName: string | null; version: string | null }[];
+  recentDownloads: { createdAt: string; fullName: string | null; version: string | null; platform: string | null }[];
   recentLogins: { createdAt: string; fullName: string | null }[];
 };
 
@@ -149,8 +149,8 @@ export async function getMobileAppAnalytics(): Promise<MobileAppAnalytics> {
     query<{ count: string }>(`SELECT count(*) FROM mobile_app_events WHERE event_type = 'DOWNLOAD'`),
     query<{ count: string }>(`SELECT count(*) FROM mobile_app_events WHERE event_type = 'LOGIN'`),
     query<{ count: string }>(`SELECT count(DISTINCT user_id) FROM mobile_app_events WHERE event_type = 'LOGIN'`),
-    query<{ created_at: string; full_name: string | null; version: string | null }>(`
-      SELECT e.created_at, u.full_name, e.metadata->>'version' AS version
+    query<{ created_at: string; full_name: string | null; version: string | null; platform: string | null }>(`
+      SELECT e.created_at, u.full_name, e.metadata->>'version' AS version, upper(e.metadata->>'platform') AS platform
         FROM mobile_app_events e LEFT JOIN users u ON u.id = e.user_id
        WHERE e.event_type = 'DOWNLOAD'
        ORDER BY e.created_at DESC LIMIT 20
@@ -184,7 +184,7 @@ export async function getMobileAppAnalytics(): Promise<MobileAppAnalytics> {
       online: onlineIds.has(u.user_id),
       device: (() => { const d = live.deviceByUser.get(u.user_id); return d ? [[d.brand, d.model].filter(Boolean).join(" "), d.os].filter(Boolean).join(" · ") : null; })()
     })),
-    recentDownloads: recentDownloads.map((r) => ({ createdAt: r.created_at, fullName: r.full_name, version: r.version })),
+    recentDownloads: recentDownloads.map((r) => ({ createdAt: r.created_at, fullName: r.full_name, version: r.version, platform: r.platform })),
     recentLogins: recentLogins.map((r) => ({ createdAt: r.created_at, fullName: r.full_name }))
   };
 }
@@ -198,10 +198,10 @@ export async function listMobileAppEvents(type: "DOWNLOAD" | "LOGIN", page: numb
   const nameFilter = words.map((w) => { params.push(`%${w}%`); return `AND u.full_name ILIKE $${params.length}`; }).join(" ");
   const where = `FROM mobile_app_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.event_type = $1 ${nameFilter}`;
   const [{ total }] = await query<{ total: number }>(`SELECT count(*)::int AS total ${where}`, params);
-  const rows = await query<{ created_at: string; full_name: string | null; version: string | null }>(
-    `SELECT e.created_at, u.full_name, e.metadata->>'version' AS version ${where}
+  const rows = await query<{ created_at: string; full_name: string | null; version: string | null; platform: string | null }>(
+    `SELECT e.created_at, u.full_name, e.metadata->>'version' AS version, upper(e.metadata->>'platform') AS platform ${where}
       ORDER BY e.created_at DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
     params
   );
-  return { total, page, pageSize, items: rows.map((r) => ({ createdAt: r.created_at, fullName: r.full_name, version: r.version })) };
+  return { total, page, pageSize, items: rows.map((r) => ({ createdAt: r.created_at, fullName: r.full_name, version: r.version, platform: r.platform })) };
 }

@@ -18,6 +18,7 @@ import { mobileUpdatesRouter } from "./mobile-updates.routes.js";
 import { getPhoneCampaign, runPhoneCampaignNow, setPhoneCampaign, startPhoneCampaign } from "../../lib/phoneCampaign.js";
 import { supportRouter } from "../support/support.routes.js";
 import { notifyMobileRelease } from "../../lib/mobileReleasePush.js";
+import { getMobileAppPerformance } from "../../lib/mobileAppPerformance.js";
 import QRCode from "qrcode";
 import { getStringSystemSetting, setStringSystemSetting, SYSTEM_SETTING_KEYS } from "../../lib/systemSettings.js";
 
@@ -236,6 +237,21 @@ mobileAppRouter.get("/analytics", requireRole(["ADMIN"]), async (_req: AuthedReq
   try {
     await ensureMobileAppEventsSchema();
     return res.json(await getMobileAppAnalytics());
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Mobile Analytics > Platforms & adoption: iPhone vs Android, adoption by
+// Company/Division/Department/person, use over time, versions per platform.
+mobileAppRouter.get("/analytics/performance", requireRole(["ADMIN"]), async (req: AuthedRequest, res, next) => {
+  try {
+    const p = z.object({
+      days: z.coerce.number().int().refine((d) => [7, 30, 90, 365].includes(d)).default(30),
+      level: z.enum(["company", "division", "department", "person"]).default("department")
+    }).safeParse(req.query);
+    if (!p.success) throw badRequest("Choose a period (7, 30, 90 or 365 days) and a level");
+    return res.json(await getMobileAppPerformance(p.data.days, p.data.level));
   } catch (err) {
     return next(err);
   }
