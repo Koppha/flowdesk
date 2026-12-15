@@ -220,13 +220,15 @@ export default function GetTheApp({ isAdmin }: { isAdmin?: boolean }) {
   }
 
   return (
-    <div style={{ maxWidth: 640, padding: 24 }}>
+    <div style={{ maxWidth: 1040, padding: 24 }}>
       <h1 style={{ fontSize: 22, fontWeight: 700, margin: "0 0 4px" }}>Inside FlowDesk: Get the App</h1>
       <p style={{ margin: "0 0 20px", fontSize: 13.5, color: "var(--muted)" }}>
         No public store listing, no separate account to create. Staff only ever reach this page because they&apos;re already
         logged into FlowDesk — that login is the allow-list.
       </p>
 
+      {/* Android and iPhone side by side; they stack on narrow screens, iPhone first on iPhones. */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))", columnGap: 20, alignItems: "stretch" }}>
       {isIOSDevice && <IPhoneSection link={iosLink} loading={iosLoading} />}
 
       <div className="ep-panel" style={{ marginBottom: 20 }}>
@@ -267,11 +269,12 @@ export default function GetTheApp({ isAdmin }: { isAdmin?: boolean }) {
       </div>
 
       {!isIOSDevice && <IPhoneSection link={iosLink} loading={iosLoading} />}
+      </div>
 
-      {isAdmin && <IPhoneLinkAdmin link={iosLink} onSaved={setIosLink} />}
+      {isAdmin && <div style={{ maxWidth: 640 }}><IPhoneLinkAdmin link={iosLink} onSaved={setIosLink} /></div>}
 
       {isAdmin && (
-        <div className="ep-panel">
+        <div className="ep-panel" style={{ maxWidth: 640 }}>
           <div className="ep-panel-head">
             <div className="ep-panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <UploadCloud size={16} /> Upload a new build
