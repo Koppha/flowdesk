@@ -605,7 +605,7 @@ export function MaintenanceDetail({ id, onClose, onChanged }: { id: string; onCl
   const missedResponse = respond?.tone === "late";
 
   return (
-    <div style={{ display: "grid", gap: 14, maxWidth: 1100 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 14, maxWidth: 1100, minWidth: 0 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
         <button type="button" onClick={onClose} style={{ minHeight: 42, display: "inline-flex", alignItems: "center", gap: 8, borderRadius: 999, padding: "0 18px", background: "#eaf2ff", color: "#1d4ed8", border: "1px solid #c7dbfb", fontWeight: 700, fontSize: 14, cursor: "pointer" }}>
           <ArrowLeft size={17} aria-hidden /> Back
@@ -918,7 +918,7 @@ const OPEN_LIKE = ["SUBMITTED", "REVIEWED", "ASSIGNED", "ACCEPTED", "IN_PROGRESS
 export function MaintenanceDetailModal({ id, onClose, onDone }: { id: string; onClose: () => void; onDone: () => void }) {
   return (
     <div className="review-modal-backdrop">
-      <div className="review-modal-shell" style={{ maxWidth: 1180 }}>
+      <div className="review-modal-shell" style={{ maxWidth: 1180, padding: "clamp(16px, 3vw, 28px)", boxSizing: "border-box", overflowX: "hidden" }}>
         <MaintenanceDetail id={id} onClose={onClose} onChanged={onDone} />
       </div>
     </div>

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { API, api, type IosInstallLink } from "./api";
-import { Download, ExternalLink, Link2, Smartphone, UploadCloud } from "lucide-react";
+import { Apple, CheckCircle2, Clock3, Download, ExternalLink, Link2, QrCode, Settings, ShieldCheck, Smartphone, UploadCloud } from "lucide-react";
 
 type Build = { version: string; originalFilename: string; sizeBytes: number; uploadedAt: string } | null;
 
@@ -16,70 +16,114 @@ function fmtDate(iso: string) {
 const isIOSDevice = typeof navigator !== "undefined" &&
   (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 
-// iPhones can't install an app file from a website, so the iPhone section is a
-// link to where Apple hosts FlowDesk (TestFlight or the App Store), plus a QR
-// code for people reading this on a computer.
-function IPhoneSection({ link, loading }: { link: IosInstallLink | null; loading: boolean }) {
+// One platform card: a coloured band, the main action, details, and - for
+// administrators - that platform's own settings at the bottom.
+function PlatformCard(props: {
+  name: string; tagline: string; accent: string; tint: string; icon: React.ReactNode;
+  status: React.ReactNode; children: React.ReactNode; admin?: React.ReactNode;
+}) {
+  return (
+    <section style={{ display: "flex", flexDirection: "column", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 16, overflow: "hidden", boxShadow: "0 1px 3px rgba(15,23,42,.06), 0 8px 24px rgba(15,23,42,.04)" }}>
+      <div style={{ background: `linear-gradient(135deg, ${props.accent}, ${props.tint})`, color: "#fff", padding: "18px 20px", display: "flex", alignItems: "center", gap: 14 }}>
+        <div style={{ width: 46, height: 46, borderRadius: 12, background: "rgba(255,255,255,.18)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{props.icon}</div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: -0.2 }}>{props.name}</div>
+          <div style={{ fontSize: 12.5, opacity: 0.9 }}>{props.tagline}</div>
+        </div>
+        <div>{props.status}</div>
+      </div>
+      <div style={{ padding: "18px 20px", flex: 1, display: "flex", flexDirection: "column", gap: 12 }}>{props.children}</div>
+      {props.admin && (
+        <div style={{ borderTop: "1px dashed var(--border)", background: "var(--surface-soft)", padding: "14px 20px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.4, color: "var(--muted)", marginBottom: 10 }}>
+            <Settings size={12} /> For administrators
+          </div>
+          {props.admin}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Pill({ children, tone = "light" }: { children: React.ReactNode; tone?: "light" | "dark" }) {
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 700, padding: "4px 10px", borderRadius: 999, whiteSpace: "nowrap",
+      background: tone === "light" ? "rgba(255,255,255,.22)" : "var(--surface-soft)", color: tone === "light" ? "#fff" : "var(--text)", border: tone === "light" ? "none" : "1px solid var(--border)" }}>
+      {children}
+    </span>
+  );
+}
+
+function Steps({ items }: { items: React.ReactNode[] }) {
+  return (
+    <ol style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: 8 }}>
+      {items.map((it, i) => (
+        <li key={i} style={{ display: "flex", gap: 10, fontSize: 13, lineHeight: 1.5 }}>
+          <span style={{ flexShrink: 0, width: 22, height: 22, borderRadius: "50%", background: "var(--surface-soft)", border: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11.5, fontWeight: 700 }}>{i + 1}</span>
+          <span>{it}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+const inputStyle: React.CSSProperties = { padding: "9px 11px", fontSize: 13, border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface)", color: "var(--text)", width: "100%", boxSizing: "border-box" };
+const primaryBtn = (bg: string, busy?: boolean): React.CSSProperties => ({ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px 20px", border: "none", borderRadius: 10, background: bg, color: "#fff", cursor: busy ? "default" : "pointer", fontSize: 14, fontWeight: 700, textDecoration: "none", opacity: busy ? 0.7 : 1, boxShadow: "0 2px 6px rgba(15,23,42,.15)" });
+const smallBtn = (bg: string, disabled?: boolean): React.CSSProperties => ({ padding: "8px 14px", border: "none", borderRadius: 8, background: bg, color: "#fff", cursor: disabled ? "default" : "pointer", fontSize: 12.5, fontWeight: 600, opacity: disabled ? 0.55 : 1 });
+
+// iPhones can't install an app file from a website, so the iPhone card links
+// to where Apple hosts FlowDesk (TestFlight or the App Store), with a QR code
+// for people reading this on a computer. The link itself is set by an
+// administrator at the bottom of the same card.
+function IPhoneCard({ link, loading, isAdmin, onSaved }: { link: IosInstallLink | null; loading: boolean; isAdmin?: boolean; onSaved: (link: IosInstallLink | null) => void }) {
   const testFlight = link?.kind === "TESTFLIGHT";
   return (
-    <div className="ep-panel" style={{ marginBottom: 20 }}>
-      <div className="ep-panel-head">
-        <div className="ep-panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Smartphone size={16} /> iPhone
+    <PlatformCard
+      name="iPhone"
+      tagline={link ? (testFlight ? "Through Apple's TestFlight app" : "From the App Store") : "iPhone and iPad"}
+      accent="#111827" tint="#374151"
+      icon={<Apple size={24} />}
+      status={loading ? null : link ? <Pill><CheckCircle2 size={12} /> Available</Pill> : <Pill><Clock3 size={12} /> Coming soon</Pill>}
+      admin={isAdmin ? <IPhoneLinkAdmin link={link} onSaved={onSaved} /> : undefined}
+    >
+      {loading ? (
+        <p style={{ fontSize: 13, color: "var(--muted)", margin: 0 }}>Loading…</p>
+      ) : !link ? (
+        <div style={{ textAlign: "center", padding: "18px 8px", color: "var(--muted)" }}>
+          <Smartphone size={34} style={{ opacity: 0.4 }} />
+          <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text)", marginTop: 8 }}>The iPhone app isn&apos;t available yet</div>
+          <div style={{ fontSize: 12.5, marginTop: 4 }}>It will appear here as soon as it&apos;s ready. Until then, use FlowDesk in Safari.</div>
         </div>
-        {link && (
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>{testFlight ? "Through Apple's TestFlight app" : "From the App Store"}</span>
-        )}
-      </div>
-      <div style={{ padding: "16px 18px" }}>
-        {loading ? (
-          <p style={{ fontSize: 13, color: "var(--muted)" }}>Loading…</p>
-        ) : !link ? (
-          <p style={{ fontSize: 13, color: "var(--muted)" }}>The iPhone app isn&apos;t available yet.</p>
-        ) : (
-          <div style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "flex-start" }}>
-            <div style={{ flex: "1 1 260px" }}>
-              <a
-                href={link.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => void api.mobileAppIosOpened()}
-                style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "10px 18px", borderRadius: 8, background: "#111827", color: "#fff", fontSize: 13.5, fontWeight: 700, textDecoration: "none" }}
-              >
-                <ExternalLink size={16} /> Install on iPhone
+      ) : (
+        <>
+          <div style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ flex: "1 1 200px" }}>
+              <a href={link.url} target="_blank" rel="noopener noreferrer" onClick={() => void api.mobileAppIosOpened()} style={primaryBtn("#111827")}>
+                <ExternalLink size={17} /> Install on iPhone
               </a>
-              <ol style={{ margin: "14px 0 0", paddingLeft: 18, fontSize: 13, lineHeight: 1.6 }}>
-                {testFlight ? (
-                  <>
-                    <li>Open the link on your iPhone: tap the button, or scan the code with the Camera app.</li>
-                    <li>If you don&apos;t have it yet, install <b>TestFlight</b> from the App Store, then open the link again.</li>
-                    <li>Tap <b>Accept</b>, then <b>Install</b>.</li>
-                    <li>Open FlowDesk from your home screen and sign in with your FlowDesk account.</li>
-                  </>
-                ) : (
-                  <>
-                    <li>Open the link on your iPhone: tap the button, or scan the code with the Camera app.</li>
-                    <li>Tap <b>Get</b> in the App Store.</li>
-                    <li>Open FlowDesk and sign in with your FlowDesk account.</li>
-                  </>
-                )}
-              </ol>
-              {testFlight && (
-                <p style={{ marginTop: 10, fontSize: 12, color: "var(--muted)" }}>
-                  Updates arrive through TestFlight, which notifies you when a new version is ready.
-                </p>
-              )}
+              <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8 }}>Opens {testFlight ? "TestFlight" : "the App Store"} on your iPhone.</div>
             </div>
             {!isIOSDevice && (
               <div style={{ textAlign: "center" }}>
-                <img src={link.qrDataUrl} alt="QR code for the iPhone install link" width={140} height={140} style={{ display: "block", borderRadius: 8, background: "#fff", padding: 6, border: "1px solid var(--border)" }} />
-                <div style={{ marginTop: 6, fontSize: 11.5, color: "var(--muted)" }}>Scan with your iPhone</div>
+                <img src={link.qrDataUrl} alt="QR code for the iPhone install link" width={120} height={120} style={{ display: "block", borderRadius: 10, background: "#fff", padding: 6, border: "1px solid var(--border)" }} />
+                <div style={{ marginTop: 6, fontSize: 11.5, color: "var(--muted)", display: "flex", alignItems: "center", gap: 4, justifyContent: "center" }}><QrCode size={12} /> Scan with your iPhone</div>
               </div>
             )}
           </div>
-        )}
-      </div>
-    </div>
+          <Steps items={testFlight ? [
+            <>Open the link on your iPhone: tap the button, or scan the code with the Camera app.</>,
+            <>If you don&apos;t have it yet, install <b>TestFlight</b> from the App Store, then open the link again.</>,
+            <>Tap <b>Accept</b>, then <b>Install</b>.</>,
+            <>Open FlowDesk from your home screen and sign in with your FlowDesk account.</>
+          ] : [
+            <>Open the link on your iPhone: tap the button, or scan the code with the Camera app.</>,
+            <>Tap <b>Get</b> in the App Store.</>,
+            <>Open FlowDesk and sign in with your FlowDesk account.</>
+          ]} />
+          {testFlight && <div style={{ fontSize: 12, color: "var(--muted)" }}>Updates arrive through TestFlight, which tells you when a new version is ready.</div>}
+        </>
+      )}
+    </PlatformCard>
   );
 }
 
@@ -106,44 +150,24 @@ function IPhoneLinkAdmin({ link, onSaved }: { link: IosInstallLink | null; onSav
     }
   }
 
+  const unchanged = !url.trim() || url.trim() === link?.url;
   return (
-    <div className="ep-panel" style={{ marginBottom: 20 }}>
-      <div className="ep-panel-head">
-        <div className="ep-panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Link2 size={16} /> iPhone install link
-        </div>
-      </div>
-      <div style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10, maxWidth: 480 }}>
-        <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
-          The TestFlight public link (App Store Connect → TestFlight → your external group → Public Link) or, later, the App Store link.
-        </span>
-        <input
-          type="url"
-          placeholder="https://testflight.apple.com/join/…"
-          value={url}
-          onChange={(e) => { setUrl(e.target.value); setSaved(false); }}
-          style={{ padding: "8px 10px", fontSize: 13, border: "1px solid var(--border)", borderRadius: 6 }}
-        />
-        {error && <span style={{ fontSize: 12, color: "#dc2626" }}>{error}</span>}
-        {saved && <span style={{ fontSize: 12, color: "#16a34a" }}>{link ? "Saved: staff now see Install on iPhone." : "Removed: the iPhone section says it isn't available yet."}</span>}
-        <div style={{ display: "flex", gap: 8 }}>
-          <button
-            onClick={() => save(url)}
-            disabled={saving || !url.trim() || url.trim() === link?.url}
-            style={{ padding: "8px 16px", border: "none", borderRadius: 7, background: "#1d4ed8", color: "#fff", cursor: "pointer", fontSize: 12.5, fontWeight: 600, opacity: saving || !url.trim() || url.trim() === link?.url ? 0.6 : 1 }}
-          >
-            {saving ? "Saving…" : "Save link"}
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <label style={{ fontSize: 12.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}><Link2 size={13} /> Install link</label>
+      <span style={{ fontSize: 12, color: "var(--muted)" }}>
+        The TestFlight public link (App Store Connect → TestFlight → your external group → Public Link) or, later, the App Store link.
+      </span>
+      <input type="url" placeholder="https://testflight.apple.com/join/…" value={url} onChange={(e) => { setUrl(e.target.value); setSaved(false); }} style={inputStyle} />
+      {error && <span style={{ fontSize: 12, color: "#dc2626" }}>{error}</span>}
+      {saved && <span style={{ fontSize: 12, color: "#16a34a" }}>{link ? "Saved: staff now see Install on iPhone." : "Removed: the iPhone card says it isn't available yet."}</span>}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button onClick={() => save(url)} disabled={saving || unchanged} style={smallBtn("#111827", saving || unchanged)}>{saving ? "Saving…" : "Save link"}</button>
+        {link && (
+          <button onClick={() => { if (confirm("Remove the iPhone link? Staff will see that the iPhone app isn't available.")) void save(""); }} disabled={saving}
+            style={{ padding: "8px 14px", border: "1px solid var(--border)", borderRadius: 8, background: "transparent", color: "var(--text)", cursor: "pointer", fontSize: 12.5, fontWeight: 600 }}>
+            Remove
           </button>
-          {link && (
-            <button
-              onClick={() => { if (confirm("Remove the iPhone link? Staff will see that the iPhone app isn't available.")) void save(""); }}
-              disabled={saving}
-              style={{ padding: "8px 16px", border: "1px solid var(--border)", borderRadius: 7, background: "transparent", cursor: "pointer", fontSize: 12.5, fontWeight: 600 }}
-            >
-              Remove
-            </button>
-          )}
-        </div>
+        )}
       </div>
     </div>
   );
@@ -219,93 +243,78 @@ export default function GetTheApp({ isAdmin }: { isAdmin?: boolean }) {
     }
   }
 
-  return (
-    <div style={{ maxWidth: 1040, padding: 24 }}>
-      <h1 style={{ fontSize: 22, fontWeight: 700, margin: "0 0 4px" }}>Inside FlowDesk: Get the App</h1>
-      <p style={{ margin: "0 0 20px", fontSize: 13.5, color: "var(--muted)" }}>
-        No public store listing, no separate account to create. Staff only ever reach this page because they&apos;re already
-        logged into FlowDesk — that login is the allow-list.
-      </p>
-
-      {/* Android and iPhone side by side; they stack on narrow screens, iPhone first on iPhones. */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))", columnGap: 20, alignItems: "stretch" }}>
-      {isIOSDevice && <IPhoneSection link={iosLink} loading={iosLoading} />}
-
-      <div className="ep-panel" style={{ marginBottom: 20 }}>
-        <div className="ep-panel-head">
-          <div className="ep-panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Smartphone size={16} /> Android
+  const androidCard = (
+    <PlatformCard
+      name="Android"
+      tagline="Direct install, no store needed"
+      accent="#15803d" tint="#22c55e"
+      icon={<Smartphone size={24} />}
+      status={loading ? null : build ? <Pill><CheckCircle2 size={12} /> Version {build.version}</Pill> : <Pill><Clock3 size={12} /> Coming soon</Pill>}
+      admin={isAdmin ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <label style={{ fontSize: 12.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}><UploadCloud size={13} /> Upload a new build</label>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input type="text" placeholder="Version (e.g. 1.4.1)" value={version} onChange={(e) => setVersion(e.target.value)} style={{ ...inputStyle, flex: "0 1 150px", width: "auto" }} />
+            <input ref={fileInputRef} type="file" accept=".apk" onChange={(e) => setFile(e.target.files?.[0] || null)} style={{ fontSize: 12.5, flex: "1 1 180px", alignSelf: "center" }} />
           </div>
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>Direct install, no store needed</span>
+          {uploadError && <span style={{ fontSize: 12, color: "#dc2626" }}>{uploadError}</span>}
+          <div><button onClick={handleUpload} disabled={uploading} style={smallBtn("#15803d", uploading)}>{uploading ? "Uploading…" : "Upload build"}</button></div>
         </div>
-        <div style={{ padding: "16px 18px" }}>
-          {loading ? (
-            <p style={{ fontSize: 13, color: "var(--muted)" }}>Loading…</p>
-          ) : !build ? (
-            <p style={{ fontSize: 13, color: "var(--muted)" }}>No build has been uploaded yet.</p>
-          ) : (
-            <>
-              <p style={{ margin: "0 0 14px", fontSize: 13.5 }}>
-                FlowDesk serves the signed app file straight from this page. Because you had to log in to see this
-                button, the link itself is the allow-list — nobody outside FlowDesk can reach it.
-              </p>
-              <button
-                onClick={handleDownload}
-                disabled={downloading}
-                style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 18px", border: "none", borderRadius: 8, background: "#16a34a", color: "#fff", cursor: "pointer", fontSize: 13.5, fontWeight: 700, opacity: downloading ? 0.7 : 1 }}
-              >
-                <Download size={16} /> {downloading ? "Preparing…" : "Download for Android"}
-              </button>
-              <p style={{ marginTop: 10, fontSize: 12, color: "var(--muted)" }}>
-                Version {build.version} · {fmtSize(build.sizeBytes)} · Updated {fmtDate(build.uploadedAt)}
-              </p>
-              <p style={{ marginTop: 10, fontSize: 12, color: "var(--muted)" }}>
-                First time only: Android will ask permission to let FlowDesk install apps. Expected for an internal
-                app — approve it once.
-              </p>
-            </>
-          )}
+      ) : undefined}
+    >
+      {loading ? (
+        <p style={{ fontSize: 13, color: "var(--muted)", margin: 0 }}>Loading…</p>
+      ) : !build ? (
+        <div style={{ textAlign: "center", padding: "18px 8px", color: "var(--muted)" }}>
+          <Smartphone size={34} style={{ opacity: 0.4 }} />
+          <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text)", marginTop: 8 }}>No build has been uploaded yet</div>
         </div>
-      </div>
-
-      {!isIOSDevice && <IPhoneSection link={iosLink} loading={iosLoading} />}
-      </div>
-
-      {isAdmin && <div style={{ maxWidth: 640 }}><IPhoneLinkAdmin link={iosLink} onSaved={setIosLink} /></div>}
-
-      {isAdmin && (
-        <div className="ep-panel" style={{ maxWidth: 640 }}>
-          <div className="ep-panel-head">
-            <div className="ep-panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <UploadCloud size={16} /> Upload a new build
+      ) : (
+        <>
+          <div>
+            <button onClick={handleDownload} disabled={downloading} style={primaryBtn("#16a34a", downloading)}>
+              <Download size={17} /> {downloading ? "Preparing…" : "Download for Android"}
+            </button>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+              <Pill tone="dark">Version {build.version}</Pill>
+              <Pill tone="dark">{fmtSize(build.sizeBytes)}</Pill>
+              <Pill tone="dark">Updated {fmtDate(build.uploadedAt)}</Pill>
             </div>
           </div>
-          <div style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10, maxWidth: 360 }}>
-            <input
-              type="text"
-              placeholder="Version (e.g. 1.4.1)"
-              value={version}
-              onChange={(e) => setVersion(e.target.value)}
-              style={{ padding: "8px 10px", fontSize: 13, border: "1px solid var(--border)", borderRadius: 6 }}
-            />
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".apk"
-              onChange={(e) => setFile(e.target.files?.[0] || null)}
-              style={{ fontSize: 13 }}
-            />
-            {uploadError && <span style={{ fontSize: 12, color: "#dc2626" }}>{uploadError}</span>}
-            <button
-              onClick={handleUpload}
-              disabled={uploading}
-              style={{ alignSelf: "flex-start", padding: "8px 16px", border: "none", borderRadius: 7, background: "#1d4ed8", color: "#fff", cursor: "pointer", fontSize: 12.5, fontWeight: 600, opacity: uploading ? 0.7 : 1 }}
-            >
-              {uploading ? "Uploading…" : "Upload"}
-            </button>
+          <Steps items={[
+            <>Tap <b>Download for Android</b> on your phone and open the file when it finishes.</>,
+            <>First time only: Android asks to let FlowDesk install apps. That&apos;s expected for an internal app - allow it once.</>,
+            <>Tap <b>Install</b>, open FlowDesk and sign in with your FlowDesk account.</>
+          ]} />
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12, color: "var(--muted)", background: "var(--surface-soft)", border: "1px solid var(--border)", borderRadius: 10, padding: "9px 11px" }}>
+            <ShieldCheck size={15} style={{ flexShrink: 0, color: "#15803d" }} />
+            <span>FlowDesk serves the signed app file straight from this page. You had to sign in to see this button, so nobody outside FlowDesk can reach it.</span>
           </div>
-        </div>
+        </>
       )}
+    </PlatformCard>
+  );
+
+  const iphoneCard = <IPhoneCard link={iosLink} loading={iosLoading} isAdmin={isAdmin} onSaved={setIosLink} />;
+
+  return (
+    <div style={{ maxWidth: 1080, padding: 24 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 20 }}>
+        <div style={{ width: 52, height: 52, borderRadius: 14, background: "linear-gradient(135deg,#1d4ed8,#7c3aed)", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <Smartphone size={26} />
+        </div>
+        <div>
+          <h1 style={{ fontSize: 22, fontWeight: 800, margin: 0 }}>Get the FlowDesk app</h1>
+          <p style={{ margin: "2px 0 0", fontSize: 13.5, color: "var(--muted)" }}>
+            Approvals, requests and chat on your phone. No public store listing and no new account - sign in with your FlowDesk account.
+          </p>
+        </div>
+      </div>
+
+      {/* Android and iPhone side by side; they stack on narrow screens, iPhone first on iPhones. */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 380px), 1fr))", gap: 20, alignItems: "stretch" }}>
+        {isIOSDevice ? <>{iphoneCard}{androidCard}</> : <>{androidCard}{iphoneCard}</>}
+      </div>
     </div>
   );
 }
