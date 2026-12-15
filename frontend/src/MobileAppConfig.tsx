@@ -560,6 +560,7 @@ export default function MobileAppConfig({ isAdmin }: { isAdmin?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [androidBuild, setAndroidBuild] = useState<{ version: string; uploadedAt: string } | null>(null);
+  const [iosLinkKind, setIosLinkKind] = useState<"TESTFLIGHT" | "APP_STORE" | null>(null);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
 
   useEffect(() => {
@@ -581,6 +582,7 @@ export default function MobileAppConfig({ isAdmin }: { isAdmin?: boolean }) {
       .catch(() => {})
       .finally(() => setLoading(false));
     api.latestMobileAppBuild().then((r: any) => setAndroidBuild(r?.build || null)).catch(() => {});
+    api.mobileAppIosLink().then((r) => setIosLinkKind(r?.link?.kind || null)).catch(() => {});
   }, []);
 
   function toggle(key: ModuleKey) {
@@ -870,8 +872,12 @@ export default function MobileAppConfig({ isAdmin }: { isAdmin?: boolean }) {
                   )}
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px" }}>
-                  <span style={{ flex: 1, fontSize: 13.5, fontWeight: 600 }}>iOS — TestFlight (internal)</span>
-                  <span style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", background: "var(--panel-2, #f1f2f5)", padding: "3px 9px", borderRadius: 999 }}>NOT SET UP</span>
+                  <span style={{ flex: 1, fontSize: 13.5, fontWeight: 600 }}>iOS — {iosLinkKind === "APP_STORE" ? "App Store" : "TestFlight"} link, shown on Get the App</span>
+                  {iosLinkKind ? (
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "#0f9d58", background: "#e8f8ee", padding: "3px 9px", borderRadius: 999 }}>LIVE</span>
+                  ) : (
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "var(--muted)", background: "var(--panel-2, #f1f2f5)", padding: "3px 9px", borderRadius: 999 }}>NOT SET UP</span>
+                  )}
                 </div>
               </div>
               <div style={{ marginTop: 14, background: "#fef3e2", border: "1px solid #f3dfb5", borderRadius: 10, padding: "12px 16px", fontSize: 12, color: "#92400e" }}>

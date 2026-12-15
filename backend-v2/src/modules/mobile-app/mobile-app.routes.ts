@@ -18,6 +18,8 @@ import { mobileUpdatesRouter } from "./mobile-updates.routes.js";
 import { getPhoneCampaign, runPhoneCampaignNow, setPhoneCampaign, startPhoneCampaign } from "../../lib/phoneCampaign.js";
 import { supportRouter } from "../support/support.routes.js";
 import { notifyMobileRelease } from "../../lib/mobileReleasePush.js";
+import QRCode from "qrcode";
+import { getStringSystemSetting, setStringSystemSetting, SYSTEM_SETTING_KEYS } from "../../lib/systemSettings.js";
 
 export const mobileAppUploadDir = path.join(process.env.UPLOAD_DIR || "uploads", "mobile-app");
 
@@ -154,6 +156,66 @@ mobileAppRouter.get("/latest", async (req: AuthedRequest, res, next) => {
   } catch (err) {
     return next(err);
   }
+});
+
+// iPhone: Apple doesn't let a phone install an app file from a website the
+// way Android installs the APK, so "Get the App" links to where Apple hosts
+// FlowDesk - a TestFlight public link or the App Store listing - set by an
+// admin. Only Apple's own install hosts are accepted, so the button can't be
+// pointed anywhere else.
+const IOS_INSTALL_HOSTS = ["testflight.apple.com", "apps.apple.com"];
+
+function iosInstallKind(url: string): "TESTFLIGHT" | "APP_STORE" {
+  return new URL(url).hostname === "testflight.apple.com" ? "TESTFLIGHT" : "APP_STORE";
+}
+
+async function iosInstallLink() {
+  const url = await getStringSystemSetting(SYSTEM_SETTING_KEYS.mobileAppIosInstallUrl, null);
+  if (!url) return { link: null };
+  // A QR code for people looking at this page on a computer: scan it with the iPhone.
+  const qrDataUrl = await QRCode.toDataURL(url, { margin: 1, width: 200 });
+  return { link: { url, kind: iosInstallKind(url), qrDataUrl } };
+}
+
+mobileAppRouter.get("/ios", async (_req: AuthedRequest, res, next) => {
+  try {
+    return res.json(await iosInstallLink());
+  } catch (err) {
+    return next(err);
+  }
+});
+
+const IosLinkSchema = z.object({
+  url: z.union([
+    z.literal(""),
+    z.string().trim().url().refine((u) => {
+      const parsed = new URL(u);
+      return parsed.protocol === "https:" && IOS_INSTALL_HOSTS.includes(parsed.hostname);
+    }, "Use a TestFlight link (https://testflight.apple.com/join/...) or an App Store link (https://apps.apple.com/...)")
+  ])
+});
+
+mobileAppRouter.put("/ios", requireRole(["ADMIN"]), async (req: AuthedRequest, res, next) => {
+  try {
+    const parsed = IosLinkSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest(parsed.error.issues[0]?.message || "Invalid link", parsed.error.flatten());
+    await setStringSystemSetting(SYSTEM_SETTING_KEYS.mobileAppIosInstallUrl, parsed.data.url || null);
+    logger.info("mobile_app_ios_link_set", { by: req.user!.userId, kind: parsed.data.url ? iosInstallKind(parsed.data.url) : null });
+    return res.json(await iosInstallLink());
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Someone pressed "Install on iPhone": counted with the APK downloads.
+mobileAppRouter.post("/ios/opened", async (req: AuthedRequest, res) => {
+  try {
+    await ensureMobileAppEventsSchema();
+    await recordMobileAppEvent("DOWNLOAD", req.user!.userId, { platform: "IOS" });
+  } catch {
+    // Analytics must never break the page.
+  }
+  return res.status(204).end();
 });
 
 // The app reports each open/unlock (its lib/api.ts trackOpen) - logins alone
